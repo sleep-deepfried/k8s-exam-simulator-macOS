@@ -1,0 +1,29 @@
+# Build + unit tests for the macOS app.
+# NOTE: the project targets macOS 26 / Xcode 26 (objectVersion 77). GitHub-hosted
+# runners may lag that Xcode version; if the build fails with an unsupported
+# objectVersion, bump the runner image or lower the deployment target for CI.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Unit tests
+        run: |
+          xcodebuild \
+            -project k8s-exam-simulator.xcodeproj \
+            -scheme k8s-exam-simulator \
+            -destination 'platform=macOS' \
+            -only-testing:k8s-exam-simulatorTests \
+            test CODE_SIGNING_ALLOWED=NO

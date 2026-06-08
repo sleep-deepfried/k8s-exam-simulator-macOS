@@ -7,7 +7,9 @@ initrd.img
 
 # Build output
 scripts/.golden-build/
-scripts/__pycache__/
+scripts/.k3s-build/
+__pycache__/
+*.pyc
 build/
 DerivedData/
 *.xcuserstate

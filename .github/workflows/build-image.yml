@@ -1,0 +1,52 @@
+# Build the lean k3s base image + cloud-init seed and publish as a Release asset.
+# Manual (workflow_dispatch) or on an `image-*` tag. The app downloads the base
+# from the Release on first run; the seed.img is bundled in the app.
+name: Build k3s image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Image version (e.g. v1)
+        default: v1
+  push:
+    tags: ['image-*']
+
+permissions:
+  contents: write   # create release / upload assets
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils cloud-image-utils dosfstools mtools gdisk zstd curl
+
+      - name: Build base + seed
+        env:
+          IMAGE_VERSION: ${{ github.event.inputs.version || 'v1' }}
+        run: scripts/build-k3s-image.sh --all
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: k3s-image
+          path: |
+            scripts/.k3s-build/k3s-base-*.raw.zst
+            scripts/.k3s-build/k3s-base-*.raw.zst.sha256
+            scripts/.k3s-build/seed.img
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish Release (on image-* tag)
+        if: startsWith(github.ref, 'refs/tags/image-')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            scripts/.k3s-build/k3s-base-*.raw.zst
+            scripts/.k3s-build/k3s-base-*.raw.zst.sha256

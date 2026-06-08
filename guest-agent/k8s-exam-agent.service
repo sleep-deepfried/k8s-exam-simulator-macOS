@@ -1,0 +1,15 @@
+[Unit]
+Description=k8s-exam guest grading agent (vsock)
+# Start once the box is up; the agent itself waits for k3s when a command runs.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as root so it can `runuser -l ubuntu -c …` into the exam user's login shell.
+ExecStart=/usr/bin/python3 /usr/local/bin/k8s-exam-agent
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
