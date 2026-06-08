@@ -176,4 +176,30 @@ struct k8s_exam_simulatorTests {
         session.recordAutoGrade(questionId: qid, outcome: outcome)
         #expect(session.autoCheckPassRatePercent == 50)
     }
+
+    // MARK: - New VM/cluster layer
+
+    @Test func imageManifest_currentIsGzipAsset() {
+        let manifest = ImageManifest.current
+        #expect(manifest.version == "v1")
+        #expect(manifest.downloadURL.lastPathComponent.hasSuffix(".raw.gz"))
+    }
+
+    @Test func vmResources_defaultPathsUnderApplicationSupport() {
+        let r = VMResources.default()
+        #expect(r.diskImageURL.lastPathComponent == VMResources.writableDiskFileName)
+        #expect(r.efiVariableStoreURL.lastPathComponent == VMResources.efiVariableStoreFileName)
+    }
+
+    @Test func guestCommandResult_holdsValues() {
+        let result = GuestCommandResult(exitCode: 0, stdout: "ok", stderr: "", timedOut: false)
+        #expect(result.exitCode == 0)
+        #expect(result.stdout == "ok")
+        #expect(result.timedOut == false)
+    }
+
+    /// The Swift vsock port must match guest-agent/agent.py (VSOCK_PORT = 5252).
+    @Test func vmConfiguration_agentVsockPortMatchesGuestAgent() {
+        #expect(VMConfiguration.agentVsockPort == 5252)
+    }
 }

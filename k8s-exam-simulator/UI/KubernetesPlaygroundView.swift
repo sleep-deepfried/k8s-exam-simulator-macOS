@@ -133,7 +133,7 @@ struct KubernetesPlaygroundView: View {
     private var labGuestDisplayPane: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Guest display (virtio GPU)")
+                Text("Kubernetes docs")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -141,26 +141,8 @@ struct KubernetesPlaygroundView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             Divider()
-            Group {
-                if labManager.phase == .running, labManager.hasVirtioFramebuffer {
-                    VirtualMachineDisplayView(virtualMachine: labManager.virtualMachine)
-                } else if labManager.phase == .running, !labManager.hasVirtioFramebuffer {
-                    ContentUnavailableView(
-                        "Serial-only mode",
-                        systemImage: "cable.connector",
-                        description: Text(
-                            "The hypervisor did not attach a virtual GPU. Use the serial console below; rebuild or try another Mac for framebuffer + XFCE."
-                        )
-                    )
-                } else {
-                    ContentUnavailableView(
-                        "VM not running",
-                        systemImage: "display.trianglebadge.exclamationmark",
-                        description: Text("Press Start in the sidebar.")
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            DocsBrowserView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minHeight: 200)
     }

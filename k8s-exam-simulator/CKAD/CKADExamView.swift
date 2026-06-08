@@ -383,7 +383,7 @@ private struct CKADRunningView: View {
     private var labGuestDisplayPane: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Guest display (virtio GPU)")
+                Text("Kubernetes docs")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -391,26 +391,8 @@ private struct CKADRunningView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             Divider()
-            Group {
-                if labManager.phase == .running, labManager.hasVirtioFramebuffer {
-                    VirtualMachineDisplayView(virtualMachine: labManager.virtualMachine)
-                } else if labManager.phase == .running, !labManager.hasVirtioFramebuffer {
-                    ContentUnavailableView(
-                        "Serial-only mode",
-                        systemImage: "cable.connector",
-                        description: Text(
-                            "This Mac started the VM without a virtual GPU. Expand “Serial console (hvc0)” below for kubectl; use Firefox in the guest when the display path is available."
-                        )
-                    )
-                } else {
-                    ContentUnavailableView(
-                        "VM not running",
-                        systemImage: "display.trianglebadge.exclamationmark",
-                        description: Text("Start the VM from the exam column (Start) before the exam.")
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            DocsBrowserView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minHeight: 200)
     }

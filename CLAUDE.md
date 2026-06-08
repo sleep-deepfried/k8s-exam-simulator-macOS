@@ -1,76 +1,71 @@
-# [CLAUDE.md](http://CLAUDE.md)
+# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Build & Test
 
-This is a native macOS SwiftUI app built exclusively with Xcode — there is no Makefile, npm, or CLI build tooling.
+Native macOS SwiftUI app built with Xcode — no Makefile/npm/CLI build tooling.
 
-- **Build/Run:** Open `k8s-exam-simulator.xcodeproj` in Xcode 17+ and run the `k8s-exam-simulator` scheme. Requires macOS 14+ on Apple Silicon.
-- **Tests:** Run via Xcode Test Navigator. Unit tests use Swift Testing framework (`k8s-exam-simulatorTests/`). UI tests are in `k8s-exam-simulatorUITests/`.
-- **Golden disk (VM disk image):** `scripts/build-golden-disk.sh`
-  - **Bundle kernel first:** `./scripts/fetch-bundle-kernel.sh` — Docker (`linux/arm64` `ubuntu:22.04`) installs `linux-image-generic`, adds **`nls_iso8859-1`** / **`nls_cp437`** to the initramfs (so **`/boot/efi`** vfat can mount during direct-kernel QEMU / first boot), forces **`COMPRESS=gzip`** for initrd (Virtualization.framework is unreliable with **zstd** initrds), **gunzips** `/boot/vmlinuz` into Resources (VZ needs an uncompressed kernel image, not gzip-wrapped), then writes `vmlinuz` + `initrd.img` into `k8s-exam-simulator/Resources/`. Requires Docker Desktop.
-  - `./build-golden-disk.sh --all` — builds both cloud-init seed and resized Ubuntu disk
-  - `./build-golden-disk.sh --seed-only` / `--disk-only` for partial builds
-  - Requires: `qemu-img` and `cloud-localds` (or Docker as fallback)
+- **Build/Run:** Open `k8s-exam-simulator.xcodeproj` in Xcode 26+ and run the `k8s-exam-simulator` scheme. Requires macOS 26 on Apple Silicon. The Xcode project uses **file-system-synchronized groups** (`objectVersion 77`), so files added/moved/removed on disk are picked up automatically — no `.pbxproj` edits needed.
+- **CLI build/test:**
+  - `xcodebuild -project k8s-exam-simulator.xcodeproj -scheme k8s-exam-simulator -destination 'platform=macOS' build CODE_SIGNING_ALLOWED=NO`
+  - `xcodebuild … -only-testing:k8s-exam-simulatorTests test CODE_SIGNING_ALLOWED=NO` (unit tests use Swift Testing).
+- **Cluster image:** `scripts/build-k3s-image.sh` (see *Image pipeline* below). Old `golden-artifacts/` (the retired 20 GB `disk.raw`, `vmlinuz`, `initrd.img`) is **gitignored** and not used.
 
 ## Architecture
 
-The app provides a macOS GUI for running Linux VMs using Apple's **Virtualization.framework** (Apple Silicon only).
+macOS GUI that runs a single lean Linux VM via Apple's **Virtualization.framework** (Apple Silicon only) to back a CKAD practice-exam experience. The three load-bearing choices:
 
-### Two parallel VM managers
+1. **EFI boot, not direct-kernel boot** — `VMConfiguration` uses **`VZEFIBootLoader`** + a **`VZEFIVariableStore`** (NVRAM in Application Support). The guest boots its **own** GRUB/kernel/initramfs from an Ubuntu cloud image, so **netfilter works** (kube-proxy/k3s networking functions) and **nothing kernel-related is bundled**. There is no `vmlinuz`/`initrd.img` in the app.
+2. **No bundled disk — acquired on first run** — `Cluster/ImageStore` downloads a gzip image (`ImageManifest.current`, a GitHub Release asset), verifies sha256, decompresses via **`/usr/bin/gunzip`** (macOS has no native zstd), and copies it once to `writable-disk.raw` in Application Support. The bundle ships only a tiny cloud-init **`seed.img`**.
+3. **Grading over vsock, not serial scraping** — `VMConfiguration` adds a `VZVirtioSocketDeviceConfiguration`; `VM/GuestAgentClient` connects to the guest agent on **vsock port 5252**, sends a command as JSON, and decodes `{exitCode,stdout,stderr,timedOut}`. Deterministic.
 
-`**LabManager`** (`Lab/LabManager.swift`) manages a *Lab VM* whose kernel/initrd/disk paths are chosen by the user at runtime. It exposes start/stop/pause/resume, a "Break Lab" action (sends `systemctl stop kubelet` over serial), `virtualMachine` for `VZVirtualMachineView`, and `hasVirtioFramebuffer` when the GPU path succeeded. It uses the same **multi-attempt** start order as `VMManager`: GPU+virtiofs → serial+virtiofs → serial-only.
+### VM lifecycle — `LabManager` (`Lab/LabManager.swift`)
 
-`**VMManager`** (`Virtualization/VMManager.swift`) manages a *Bundle VM* whose resources are embedded in the app bundle. It uses the same multi-attempt fallback when starting. Exposes a `VZVirtualMachineView` framebuffer display.
+Single `@MainActor @Observable` manager (the old separate Bundle `VMManager` is gone). `Phase` state machine: `idle → starting → running → pausing/paused/resuming/stopping → failed`. `start()` acquires the image (`ImageStore.ensureDiskReady`, surfacing `imageStatus`), clears xattrs, builds the config via `VMConfiguration.make`, wires serial pipes (`hvc0`), and EFI-boots. Exposes `runCommand(_:timeoutSeconds:)` (vsock grading), `resetCluster()` (drop writable disk + NVRAM → re-acquire), `sendKeyEvent`/`sendSerialLine` (serial), `breakLab()` (`systemctl stop k3s`). `hasVirtioFramebuffer` is always `false` (lean, terminal-only) — kept only for API compatibility.
 
-Both managers share a `Phase` state machine: `idle → starting → running → stopping/pausing/resuming → failed`.
+### Configuration — `VM/VMConfiguration.swift`
 
-### Configuration pipeline
+Builds the `VZVirtualMachineConfiguration`: EFI boot loader + variable store, 2 vCPU / 4 GiB, writable virtio-blk disk, optional read-only cloud-init seed, NAT network, one virtio console serial port, **one virtio socket device** (vsock, port `agentVsockPort = 5252`), entropy + memory balloon. **No** GPU, USB, or virtiofs.
 
-`LabVMConfigurationFactory.makeConfiguration()` builds a `VZVirtualMachineConfiguration` for each VM start:
+### Serial I/O & terminal
 
-- **Hardware:** 2 vCPUs, 8 GiB RAM, virtio-blk disk (writable copy in Application Support), NAT network, virtio console serial I/O
-- **Optional:** virtio GPU + XHCI USB (keyboard/pointer) for Lab or Bundle VM display when `interactiveDisplay` is true; virtiofs tag `"labscenarios"` for the host lab folder; a NoCloud seed disk (`seed.img`) for cloud-init bootstrap
+Serial pipes connect to the guest `console=hvc0`; guest output streams via `readabilityHandler` into `consoleOutput` (capped 400 k chars). `UI/SerialTerminalView` (NSViewRepresentable over NSTextView) renders it and forwards keystrokes. The guest image enables an **autologin getty on `hvc0`** so the terminal lands at a shell.
 
-The first time the Bundle VM starts, the bundled disk template is copied to Application Support so the original is never modified.
+### Lean experience (no in-guest desktop)
 
-### Serial I/O
+`UI/DocsBrowserView` is a `WKWebView` pinned to `kubernetes.io/docs` — the lean substitute for the old in-guest XFCE + Firefox. The Playground and CKAD running views show **DocsBrowserView + SerialTerminalView**. There is no framebuffer, LightDM, autostart, or virtiofs anymore.
 
-Both VMs communicate via pipes connected to the kernel's `console=hvc0`. Guest output streams via `readabilityHandler` into a `consoleOutput` String (capped at 400 k chars). Keystrokes from `SerialTerminalView` are written directly to the pipe.
+### CKAD exam & grading
 
-`SerialTerminalView` (`UI/SerialTerminalView.swift`) is an `NSViewRepresentable` wrapping `NSTextView` with monospaced font. It appends UTF-16 characters incrementally to avoid full re-renders.
+Domain (`CKAD/`) is VM-independent: papers **A** (Swift bank `CKADQuestionBank`), **B** (`Resources/Exams/ckad-practice-exam.json`), **2** (`…-2.json`), selected via `CKADExamPaper`, loaded by `CKADExamJSONLoader`. `CKADExamSession` tracks status, timer, per-question state, and auto-grade outcomes. **`CKAD/CKADGradingRunner`** runs each question's `checks[]` over **vsock** (`labManager.runCommand`) and records pass/fail on the session — same outcome types as before, deterministic transport. To add a deck, extend `CKADExamPaper` and `CKADExamJSONLoader.bundleResourceBaseName(for:)`. (Two `cka-*.json` decks exist but are out of scope / not wired.)
 
-### CKAD practice papers
+### Image pipeline (`scripts/`)
 
-Sets **A** (Swift bank), **B** (`Resources/Exams/ckad-practice-exam.json`), and **2** (`Resources/Exams/ckad-practice-exam-2.json`) are selected via `CKADExamPaper` and loaded with `CKADExamJSONLoader` / `CKADQuestionBank`. To add another JSON deck, extend `CKADExamPaper` and `CKADExamJSONLoader.bundleResourceBaseName(for:)`. Auto-grading backlog: [docs/ckad-auto-grading-roadmap.md](docs/ckad-auto-grading-roadmap.md).
+`build-k3s-image.sh` produces:
+- `k3s-base-<ver>.raw.gz` (+ `.sha256`): Ubuntu arm64 cloud base → raw → resized (8 GiB) → GPT repaired → **gzip** (so the app decompresses natively). The download asset.
+- `seed.img`: cloud-init NoCloud seed embedding **`guest-agent/agent.py`** (the vsock agent), its systemd unit, and **`scripts/cloud-init/bootstrap.sh`** (first-boot: install **k3s** single-node `--write-kubeconfig-mode 644 --disable traefik`, exam-user kubectl env, `hvc0` autologin, enable the agent, self-check log). `--install-seed` copies `seed.img` into `Resources/` to bundle it.
 
-### UI structure
-
-`ContentView` switches **Home** / **Playground** / **CKAD exam**. **Playground** uses **LabManager** with a **VSplitView**: guest framebuffer (`VirtualMachineDisplayView`) when `hasVirtioFramebuffer`, plus **SerialTerminalView**. **CKAD** running view uses **HSplitView**: question detail left, right column with guest display and a **DisclosureGroup** for serial (default collapsed). `GuestSetupSheet` provides pre-built shell scripts for kubeadm bootstrap (with Flannel CNI; API advertised on **127.0.0.1**) and XFCE desktop setup. The **golden disk** bootstrap aligns with the full desktop + kubeadm script in `GuestSetupSheet`; rebuild `writable-disk.raw` after bootstrap changes. Guest target desktop is **XFCE** (whisker menu / panels), not GNOME (**Activities** bar). LightDM drop-in `**zz-k8s-exam-autologin.conf`** (sorts late) sets **greeter-session**, **XFCE** session, and **autologin** for `ubuntu`. `**x-session-manager`** is pointed at `**xfce4-session`**. **Autostart** uses `**/etc/xdg/autostart`** plus `~/.config/autostart`, `**/usr/local/bin/k8s-exam-open-firefox-docs`** (snap or deb Firefox), and `**KUBECONFIG**` via `**/etc/environment**`, `**profile.d**`, `**pam_env.conf**`, and `**/usr/local/bin/k**`. **DNS:** Jammy cloud uses **netplan + systemd-networkd**; bootstrap adds `**/etc/netplan/99-k8s-exam-dns.yaml`** (static resolvers on `**enp0s1`**) and `**k8s-exam-net-refresh.service**` (no hard dependency on NetworkManager).
-
-**Guest kernel (Apple VZ):**
-
-- **Netfilter / kube-proxy:** The bundled `k8s-exam-simulator/Resources/vmlinuz` (e.g. Ubuntu **6.8.0-106-generic**) has been confirmed built **without** netfilter support: no `ip_tables`, no `nf_tables`, no `nfnetlink` (neither modules nor built-in). **kube-proxy cannot work** on that kernel; failures that look like CNI, DNS, or Flannel are downstream of this. Remediation is to replace the bundle kernel (and matching `initrd.img` / module layout if applicable) with an image that includes netfilter, or use **Playground** paths to boot a known-good kernel.
-- **FPAC / panics:** Rare `**Oops - FPAC`** on **6.8 HWE** kernels has been seen under VZ (`kworker`, pointer-auth). If the guest panics after long uptime, try a **non-HWE** (`linux-image-generic` 5.15 on Jammy), a newer **host macOS / Xcode** build, or treat as an upstream **kernel + hypervisor** interaction; there is no app-side fix beyond choosing a different guest kernel image.
+`guest-agent/agent.py` is pure-stdlib Python (`AF_VSOCK`); it runs commands via `runuser -l ubuntu -c` so KUBECONFIG/PATH match the exam shell. CI: `.github/workflows/ci.yml` (xcodebuild test on macOS) and `build-image.yml` (build the image, publish a Release on an `image-*` tag).
 
 ### Key types at a glance
 
-
-| Type                        | File                                             | Role                                                      |
-| --------------------------- | ------------------------------------------------ | --------------------------------------------------------- |
-| `LabManager`                | `Lab/LabManager.swift`                           | Lab VM lifecycle                                          |
-| `VMManager`                 | `Virtualization/VMManager.swift`                 | Bundle VM lifecycle + fallback                            |
-| `LabVMConfigurationFactory` | `Virtualization/LabVMConfigurationFactory.swift` | Builds `VZVirtualMachineConfiguration`                    |
-| `LabVMResources`            | `Virtualization/LabVMResources.swift`            | Paths struct with defaults (Bundle → Application Support) |
-| `BundledLinuxResources`     | `Virtualization/BundledLinuxResources.swift`     | Resolves bundled resource URLs                            |
-| `NoCloudSeed`               | `Virtualization/NoCloudSeed.swift`               | Detects `seed.img` for cloud-init                         |
-| `LabError`                  | `Virtualization/LabError.swift`                  | App-wide error enum                                       |
-| `SerialTerminalView`        | `UI/SerialTerminalView.swift`                    | NSTextView serial console bridge                          |
-| `VirtualMachineDisplayView` | `UI/VirtualMachineDisplayView.swift`             | Wraps `VZVirtualMachineView`                              |
-| `GuestSetupSheet`           | `UI/GuestSetupSheet.swift`                       | Pre-built bootstrap scripts                               |
-
+| Type | File | Role |
+| --- | --- | --- |
+| `LabManager` | `Lab/LabManager.swift` | Single VM lifecycle (EFI + vsock + image acquisition) |
+| `VMConfiguration` | `VM/VMConfiguration.swift` | Builds `VZVirtualMachineConfiguration` (EFI, vsock, serial) |
+| `VMResources` | `VM/VMResources.swift` | Writable disk + EFI NVRAM paths; bundled seed lookup |
+| `GuestAgentClient` | `VM/GuestAgentClient.swift` | vsock client → `GuestCommandResult` |
+| `ImageStore` / `ImageManifest` | `Cluster/` | First-run download/verify/gunzip/copy + reset |
+| `CKADGradingRunner` | `CKAD/CKADGradingRunner.swift` | Runs `checks[]` over vsock |
+| `SerialTerminalView` | `UI/SerialTerminalView.swift` | NSTextView serial console |
+| `DocsBrowserView` | `UI/DocsBrowserView.swift` | WKWebView → kubernetes.io/docs |
+| `LabError` | `Virtualization/LabError.swift` | App error enum |
 
 ## Entitlements & Sandbox
 
-The app requires `com.apple.security.virtualization` and runs with the App Sandbox **disabled** so it can read user-selected kernel/initrd/disk files from arbitrary paths. Both `.entitlements` files must be kept consistent when adding new capabilities.
+Requires `com.apple.security.virtualization` and runs with the App Sandbox **disabled** (so it can open the writable disk/NVRAM in Application Support and the WKWebView can reach the network). Keep both `.entitlements` files consistent when adding capabilities.
+
+## Runtime validation (needs Apple Silicon)
+
+The build + unit tests verify in CI/Xcode, but the VM path needs a real machine. Before depending on it: build the image (`scripts/build-k3s-image.sh --all`), validate a headless EFI boot reaches `kubectl get nodes` Ready with `iptables` working (Phase 2 gate), then in-app confirm boot → terminal shell → a question's checks pass over vsock → Reset Cluster restores a clean state.
