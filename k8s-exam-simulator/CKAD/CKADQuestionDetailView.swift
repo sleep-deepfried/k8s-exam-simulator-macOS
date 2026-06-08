@@ -185,7 +185,7 @@ struct CKADQuestionDetailView: View {
             }
 
             if hasGradingChecks {
-                Text("Runs commands in the guest VM over the serial console. Start the VM; avoid typing in the console while checks run.")
+                Text("Runs commands in the guest cluster over the vsock grading agent. Start the cluster first.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -194,7 +194,7 @@ struct CKADQuestionDetailView: View {
                     Task { @MainActor in
                         session.beginGrading(for: question.id)
                         defer { session.endGrading() }
-                        if let outcome = await CKADSerialGradingRunner.runChecks(question: question, labManager: labManager) {
+                        if let outcome = await CKADGradingRunner.runChecks(question: question, labManager: labManager) {
                             session.recordAutoGrade(questionId: question.id, outcome: outcome)
                         }
                     }

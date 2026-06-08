@@ -8,8 +8,6 @@ import SwiftUI
 struct KubernetesPlaygroundView: View {
     var labManager: LabManager
 
-    @State private var showGuestSetup = false
-
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -34,9 +32,6 @@ struct KubernetesPlaygroundView: View {
                 .frame(minHeight: 160)
             }
             .navigationTitle("Lab VM")
-        }
-        .sheet(isPresented: $showGuestSetup) {
-            GuestSetupSheet()
         }
     }
 
@@ -91,12 +86,11 @@ struct KubernetesPlaygroundView: View {
                 Button("Clear Console") {
                     labManager.clearConsole()
                 }
-            }
 
-            Section {
-                Button("Guest Setup…") {
-                    showGuestSetup = true
+                Button("Reset Cluster") {
+                    Task { await labManager.resetCluster() }
                 }
+                .disabled(labManager.phase == .starting)
             }
         }
         .formStyle(.grouped)

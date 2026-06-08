@@ -2,6 +2,11 @@
 //  LabManager.swift
 //  k8s-exam-simulator
 //
+//  Lean single-VM lifecycle: acquires the k3s base image on first run, EFI-boots it
+//  (the guest's own kernel — no bundled vmlinuz/initrd), streams the serial console,
+//  and exposes a vsock grading channel. Keeps the public API the exam/terminal UI
+//  uses; the engine underneath is EFI + vsock + downloaded image.
+//
 
 import Foundation
 import Observation
@@ -27,54 +32,31 @@ final class LabManager {
     var phase: Phase = .idle
     var lastErrorDescription: String?
     var consoleOutput = ""
-    /// True while ``CKADSerialGradingRunner`` is sending commands over the virtio console (avoid concurrent use).
+    /// Human-readable progress while acquiring/decompressing the image (shown during `.starting`).
+    var imageStatus: String?
+    /// True while the grading runner is using the vsock channel (mirrors old serial flag name).
     var isSerialGradingBusy = false
+    /// Always false now — the lean build has no in-guest framebuffer. Kept for UI compatibility.
+    let hasVirtioFramebuffer = false
 
-    var resources: LabVMResources
+    private(set) var resources: VMResources
+    private var imageStore: ImageStore
 
-    /// Set when the VM is running; used by `VirtualMachineDisplayView`.
+    /// Set when the VM is running.
     private(set) var virtualMachine: VZVirtualMachine?
-    /// True when the last successful `start()` used virtio GPU + USB (attempt 1). False for serial-only fallbacks.
-    private(set) var hasVirtioFramebuffer = false
     private var toGuestPipe: Pipe?
     private var fromGuestPipe: Pipe?
     private var guestOutputHandle: FileHandle?
 
-    var isVirtualizationSupported: Bool {
-        VZVirtualMachine.isSupported
-    }
+    var isVirtualizationSupported: Bool { VZVirtualMachine.isSupported }
 
-    init(resources: LabVMResources = .default()) {
+    init(resources: VMResources = .default()) {
         self.resources = resources
-        ensureLabScenariosDirectoryExists()
+        self.imageStore = ImageStore(resources: resources)
     }
 
-    /// Picks up `vmlinuz` / `initrd.img` / writable disk path from the app bundle when paths are still placeholders or legacy `disk.raw`.
-    func applyBundledDefaultsIfNeeded() {
-        var r = resources
-        if let bk = BundledLinuxResources.kernelURL(), r.kernelURL.path.contains("/path/to/") {
-            r.kernelURL = bk
-        }
-        if let bi = BundledLinuxResources.initrdURL(), r.initialRamdiskURL.path.contains("/path/to/") {
-            r.initialRamdiskURL = bi
-        }
-        if BundledLinuxResources.diskTemplateURL() != nil {
-            let base = LabVMResources.defaultBaseDirectory()
-            let writable = base.appendingPathComponent(BundledLinuxResources.writableDiskFileName)
-            let path = r.diskImageURL.path
-            if path.contains("/path/to/") || path.hasSuffix("/disk.raw") {
-                r.diskImageURL = writable
-            }
-        }
-        resources = r
-    }
-
-    func ensureLabScenariosDirectoryExists() {
-        try? FileManager.default.createDirectory(
-            at: resources.labScenariosDirectoryURL,
-            withIntermediateDirectories: true
-        )
-    }
+    /// No-op retained for call-site compatibility (resources resolve from Application Support).
+    func applyBundledDefaultsIfNeeded() {}
 
     func appendConsole(_ text: String) {
         consoleOutput.append(text)
@@ -83,177 +65,90 @@ final class LabManager {
         }
     }
 
-    func clearConsole() {
-        consoleOutput = ""
-    }
+    func clearConsole() { consoleOutput = "" }
 
-    private func validatePaths() throws {
-        guard FileManager.default.fileExists(atPath: resources.kernelURL.path) else {
-            throw LabError.missingFile(resources.kernelURL)
-        }
-        guard FileManager.default.fileExists(atPath: resources.initialRamdiskURL.path) else {
-            throw LabError.missingFile(resources.initialRamdiskURL)
-        }
-        guard FileManager.default.fileExists(atPath: resources.diskImageURL.path) else {
-            throw LabError.missingFile(resources.diskImageURL)
-        }
-        var isDir: ObjCBool = false
-        let labPath = resources.labScenariosDirectoryURL.path
-        guard FileManager.default.fileExists(atPath: labPath, isDirectory: &isDir), isDir.boolValue else {
-            throw LabError.labScenariosDirectoryMissing(resources.labScenariosDirectoryURL)
-        }
-    }
+    // MARK: - Lifecycle
 
     func start() async {
         lastErrorDescription = nil
         guard VZVirtualMachine.isSupported else {
-            fail(LabError.virtualizationUnsupported)
+            fail(.virtualizationUnsupported)
             return
         }
         guard phase == .idle || phase == .failed else { return }
-
         phase = .starting
-        hasVirtioFramebuffer = false
-        virtualMachine = nil
-        applyBundledDefaultsIfNeeded()
-        if BundledLinuxResources.diskTemplateURL() != nil,
-           resources.diskImageURL.lastPathComponent == BundledLinuxResources.writableDiskFileName {
-            do {
-                let writableURL = try BundledLinuxResources.prepareWritableDiskIfNeeded()
-                var r = resources
-                r.diskImageURL = writableURL
-                resources = r
-            } catch {
-                fail(LabError.virtualMachineOperationFailed(error.localizedDescription))
-                return
-            }
-        }
-        BundledLinuxResources.clearExtendedAttributesForLinuxVMFiles(
-            disk: resources.diskImageURL,
-            seed: NoCloudSeed.diskURLIfPresent(),
-            kernel: resources.kernelURL,
-            initrd: resources.initialRamdiskURL
-        )
+
+        // Acquire the disk image on first run (download + gunzip + place).
         do {
-            try validatePaths()
+            try await imageStore.ensureDiskReady { [weak self] status in
+                self?.imageStatus = status
+            }
+        } catch {
+            imageStatus = nil
+            fail(.virtualMachineOperationFailed(error.localizedDescription))
+            return
+        }
+        imageStatus = nil
+
+        ensureBaseDirectory()
+        clearXattr(resources.diskImageURL)
+        clearXattr(resources.seedImageURL)
+
+        guard FileManager.default.fileExists(atPath: resources.diskImageURL.path) else {
+            fail(.missingFile(resources.diskImageURL))
+            return
+        }
+
+        let toGuest = Pipe()
+        let fromGuest = Pipe()
+        toGuestPipe = toGuest
+        fromGuestPipe = fromGuest
+
+        let attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: toGuest.fileHandleForReading,
+            fileHandleForWriting: fromGuest.fileHandleForWriting
+        )
+        let serialConfig = VZVirtioConsoleDeviceSerialPortConfiguration()
+        serialConfig.attachment = attachment
+
+        let vzConfig: VZVirtualMachineConfiguration
+        do {
+            vzConfig = try VMConfiguration.make(resources: resources, serialPort: serialConfig)
         } catch let error as LabError {
+            teardownPipes()
             fail(error)
             return
         } catch {
-            fail(LabError.virtualMachineOperationFailed(error.localizedDescription))
+            teardownPipes()
+            fail(.configurationValidationFailed(error.localizedDescription))
             return
         }
 
-        struct Attempt: Sendable {
-            let interactiveDisplay: Bool
-            let includeVirtioFileSystem: Bool
-            let successPreamble: String?
+        let vm = VZVirtualMachine(configuration: vzConfig)
+        virtualMachine = vm
+
+        let readHandle = fromGuest.fileHandleForReading
+        guestOutputHandle = readHandle
+        readHandle.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            let chunk = String(decoding: data, as: UTF8.self)
+            Task { @MainActor in self?.appendConsole(chunk) }
         }
 
-        let attempts: [Attempt] = [
-            Attempt(interactiveDisplay: true, includeVirtioFileSystem: true, successPreamble: nil),
-            Attempt(
-                interactiveDisplay: false,
-                includeVirtioFileSystem: true,
-                successPreamble:
-                    "[k8s-exam-simulator] Started in serial-only mode (same devices as before GPU support). "
-                    + "The hypervisor rejected the virtio GPU + USB stack on the first attempt.\n\n"
-            ),
-            Attempt(
-                interactiveDisplay: false,
-                includeVirtioFileSystem: false,
-                successPreamble:
-                    "[k8s-exam-simulator] Started without virtiofs (no Lab Scenarios mount). "
-                    + "Earlier attempts failed—often virtiofs or display triggers a generic hypervisor error on some hosts.\n\n"
-            ),
-        ]
-
-        let primarySeed = NoCloudSeed.diskURLIfPresent()
-        let seedPasses: [URL?] = primarySeed != nil ? [primarySeed, nil] : [nil]
-
-        var lastStartError: Error?
-        for (passIndex, seedURL) in seedPasses.enumerated() {
-            if passIndex == 1 {
-                appendConsole(
-                    "[k8s-exam-simulator] Retrying without seed.img (NoCloud). "
-                        + "Remove Application Support/…/seed.img if you no longer need first-boot cloud-init.\n\n"
-                )
-            }
-            for attempt in attempts {
-                let toGuest = Pipe()
-                let fromGuest = Pipe()
-                toGuestPipe = toGuest
-                fromGuestPipe = fromGuest
-
-                let attachment = VZFileHandleSerialPortAttachment(
-                    fileHandleForReading: toGuest.fileHandleForReading,
-                    fileHandleForWriting: fromGuest.fileHandleForWriting
-                )
-                let serialConfig = VZVirtioConsoleDeviceSerialPortConfiguration()
-                serialConfig.attachment = attachment
-
-                let vzConfig: VZVirtualMachineConfiguration
-                do {
-                    vzConfig = try LabVMConfigurationFactory.makeConfiguration(
-                        resources: resources,
-                        serialPortConfiguration: serialConfig,
-                        interactiveDisplay: attempt.interactiveDisplay,
-                        includeVirtioFileSystem: attempt.includeVirtioFileSystem,
-                        nocloudSeedDiskURL: seedURL
-                    )
-                } catch let error as LabError {
-                    teardownPipes()
-                    fail(error)
-                    return
-                } catch {
-                    teardownPipes()
-                    fail(LabError.configurationValidationFailed(error.localizedDescription))
-                    return
-                }
-
-                let vm = VZVirtualMachine(configuration: vzConfig)
-                virtualMachine = vm
-
-                let readHandle = fromGuest.fileHandleForReading
-                guestOutputHandle = readHandle
-                readHandle.readabilityHandler = { [weak self] handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty else { return }
-                    let chunk = String(decoding: data, as: UTF8.self)
-                    Task { @MainActor in
-                        self?.appendConsole(chunk)
-                    }
-                }
-
-                do {
-                    try await vm.start()
-                    phase = .running
-                    lastErrorDescription = nil
-                    hasVirtioFramebuffer = attempt.interactiveDisplay
-                    if let preamble = attempt.successPreamble {
-                        appendConsole(preamble)
-                    }
-                    return
-                } catch {
-                    lastStartError = error
-                    teardownSerialRead()
-                    teardownPipes()
-                    virtualMachine = nil
-                }
-            }
-        }
-
-        if let lastStartError {
-            let hints = """
-
-            Tried: with seed.img (if present): (1) display + virtiofs, (2) serial + virtiofs, (3) serial only; then the same three without seed.
-            If all fail: delete stale `seed.img` under Application Support, run `file` on bundled `vmlinuz` (expect **ARM aarch64**), and confirm `writable-disk.raw` is a valid RAW cloud image. See README for golden-disk build.
-            """
-            fail(
-                LabError.virtualMachineOperationFailed(
-                    VirtualizationStartDiagnostics.formatVirtualMachineStartError(lastStartError) + hints
-                )
-            )
+        do {
+            try await vm.start()
+            phase = .running
+            lastErrorDescription = nil
+        } catch {
+            teardownSerialRead()
+            teardownPipes()
+            virtualMachine = nil
+            fail(.virtualMachineOperationFailed(
+                "VM failed to start: \(error.localizedDescription)\n\n"
+                + "EFI boot expects an EFI-bootable guest image. Rebuild with scripts/build-k3s-image.sh "
+                + "or delete writable-disk.raw under Application Support and retry."
+            ))
         }
     }
 
@@ -261,7 +156,6 @@ final class LabManager {
         lastErrorDescription = nil
         guard let vm = virtualMachine else {
             phase = .idle
-            hasVirtioFramebuffer = false
             teardownSerialRead()
             teardownPipes()
             return
@@ -276,16 +170,13 @@ final class LabManager {
             lastErrorDescription = error.localizedDescription
         }
         virtualMachine = nil
-        hasVirtioFramebuffer = false
         teardownPipes()
         phase = .idle
     }
 
     func pause() async {
         lastErrorDescription = nil
-        guard let vm = virtualMachine, vm.canPause else { return }
-        guard phase == .running else { return }
-
+        guard let vm = virtualMachine, vm.canPause, phase == .running else { return }
         phase = .pausing
         do {
             try await vm.pause()
@@ -298,9 +189,7 @@ final class LabManager {
 
     func resume() async {
         lastErrorDescription = nil
-        guard let vm = virtualMachine, vm.canResume else { return }
-        guard phase == .paused else { return }
-
+        guard let vm = virtualMachine, vm.canResume, phase == .paused else { return }
         phase = .resuming
         do {
             try await vm.resume()
@@ -311,36 +200,65 @@ final class LabManager {
         }
     }
 
-    /// Sends a shell line over the virtio console (Killer.sh-style break).
-    func breakLab() {
-        guard let pipe = toGuestPipe else { return }
-        let line = "systemctl stop kubelet\n"
-        if let data = line.data(using: .utf8) {
-            try? pipe.fileHandleForWriting.write(contentsOf: data)
+    /// Reset to a clean cluster: stop, drop the writable disk + NVRAM so the next start re-acquires.
+    func resetCluster() async {
+        if phase == .running || phase == .paused { await stop() }
+        do {
+            try imageStore.resetDisk()
+            clearConsole()
+        } catch {
+            lastErrorDescription = error.localizedDescription
         }
+    }
+
+    // MARK: - Guest I/O
+
+    /// Runs a command in the guest over vsock and returns its result (nil if the agent is unreachable).
+    func runCommand(_ command: String, timeoutSeconds: TimeInterval) async -> GuestCommandResult? {
+        guard phase == .running, let vm = virtualMachine,
+              let socket = vm.socketDevices.first as? VZVirtioSocketDevice else { return nil }
+        return await GuestAgentClient.run(command: command, timeoutSeconds: timeoutSeconds, socketDevice: socket)
+    }
+
+    /// Killer.sh-style break: stop k3s in the guest over the serial console.
+    func breakLab() {
+        sendSerialLine("sudo systemctl stop k3s")
     }
 
     func sendKeyEvent(characters: String?) {
-        guard let characters, !characters.isEmpty else { return }
-        guard let data = characters.data(using: .utf8) else { return }
-        guard let pipe = toGuestPipe else { return }
+        guard let characters, !characters.isEmpty, let data = characters.data(using: .utf8),
+              let pipe = toGuestPipe else { return }
         try? pipe.fileHandleForWriting.write(contentsOf: data)
     }
 
-    /// Writes a full line to the guest serial (UTF-8), appending `\n` if missing. Used by auto-grader MVP.
+    /// Writes a line to the guest serial (UTF-8), appending newline if missing.
     func sendSerialLine(_ line: String) {
         guard let pipe = toGuestPipe else { return }
         var payload = line
-        if !payload.hasSuffix("\n") {
-            payload.append("\n")
-        }
+        if !payload.hasSuffix("\n") { payload.append("\n") }
         guard let data = payload.data(using: .utf8) else { return }
         try? pipe.fileHandleForWriting.write(contentsOf: data)
     }
 
+    // MARK: - Internals
+
     private func fail(_ error: LabError) {
         phase = .failed
-        lastErrorDescription = error.localizedDescription
+        lastErrorDescription = error.errorDescription
+    }
+
+    private func ensureBaseDirectory() {
+        try? FileManager.default.createDirectory(at: VMResources.baseDirectory(), withIntermediateDirectories: true)
+    }
+
+    /// Strips xattrs so Disk Images doesn't treat virtio backing files as UDIF images.
+    private func clearXattr(_ url: URL?) {
+        guard let url, FileManager.default.isReadableFile(atPath: url.path) else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        p.arguments = ["-c", "--", url.path]
+        try? p.run()
+        p.waitUntilExit()
     }
 
     private func teardownSerialRead() {

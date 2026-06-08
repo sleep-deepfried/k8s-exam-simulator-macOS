@@ -489,7 +489,7 @@ private struct CKADResultsView: View {
                 Button {
                     batchAutoChecking = true
                     Task { @MainActor in
-                        await CKADSerialGradingRunner.runAllChecks(
+                        await CKADGradingRunner.runAllChecks(
                             questions: session.questions,
                             session: session,
                             labManager: labManager

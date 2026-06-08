@@ -11,10 +11,6 @@ import Virtualization
 @MainActor
 struct k8s_exam_simulatorTests {
 
-    @Test func labVirtioTag_validates() throws {
-        try VZVirtioFileSystemDeviceConfiguration.validateTag(LabVMResources.virtioFileSystemTag)
-    }
-
     @Test func labError_descriptionsAreNonEmpty() {
         let cases: [LabError] = [
             .virtualizationUnsupported,
@@ -64,17 +60,6 @@ struct k8s_exam_simulatorTests {
         #expect(qs.count == 21)
         #expect(qs.first?.title == "Deployment with replicas")
         #expect((qs.first?.gradingChecks?.isEmpty == false) == true)
-    }
-
-    @Test func ckadSerialGrading_parseSentinelExit() {
-        let marker = "abc123"
-        let console = """
-        some noise
-        GRADER_DONE_\(marker) 1
-        more
-        GRADER_DONE_\(marker) 0
-        """
-        #expect(CKADSerialGradingRunner.parseLastSentinelExit(console: console, marker: marker) == 0)
     }
 
     @Test func ckadExamJSON_decodeGradingChecks() throws {

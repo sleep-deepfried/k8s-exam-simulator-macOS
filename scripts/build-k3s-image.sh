@@ -2,8 +2,9 @@
 # Build the lean k3s image for the k8s-exam-simulator (EFI boot, no bundled kernel).
 #
 # Outputs (under scripts/.k3s-build/ by default):
-#   k3s-base-<ver>.raw.zst   compressed Ubuntu arm64 base (download asset, GitHub Releases)
-#   k3s-base-<ver>.raw.zst.sha256
+#   k3s-base-<ver>.raw.gz    gzip Ubuntu arm64 base (download asset, GitHub Releases;
+#                            gzip so the app decompresses it natively via gunzip)
+#   k3s-base-<ver>.raw.gz.sha256
 #   seed.img                 cloud-init NoCloud seed (tiny — bundled in the app, installs
 #                            k3s + the vsock agent on first boot)
 #
@@ -11,7 +12,7 @@
 # Application Support, attaches the bundled seed.img read-only, and EFI-boots. cloud-init
 # runs bootstrap.sh once (tracked by instance-id) to bring up k3s + the grading agent.
 #
-# Requirements: curl, qemu-img, zstd, and cloud-localds (host or Docker fallback).
+# Requirements: curl, qemu-img, gzip, and cloud-localds (host or Docker fallback).
 # Usage:
 #   ./build-k3s-image.sh --all          # base + seed (default)
 #   ./build-k3s-image.sh --base-only
@@ -60,11 +61,11 @@ prepare_base() {
     echo "Warning: install gdisk (brew install gdisk) or Docker so sgdisk -e can run."
   fi
 
-  echo "Compressing → ${BASE_NAME}.raw.zst ..."
-  command -v zstd >/dev/null || { echo "zstd required (brew install zstd)"; exit 1; }
-  zstd -19 --long -f -o "${WORKDIR}/${BASE_NAME}.raw.zst" "${raw}"
-  ( cd "${WORKDIR}" && shasum -a 256 "${BASE_NAME}.raw.zst" > "${BASE_NAME}.raw.zst.sha256" )
-  echo "Wrote ${WORKDIR}/${BASE_NAME}.raw.zst (+ .sha256)"
+  # gzip (not zstd): macOS decompresses gzip natively via /usr/bin/gunzip on first run.
+  echo "Compressing → ${BASE_NAME}.raw.gz ..."
+  gzip -6 -c "${raw}" > "${WORKDIR}/${BASE_NAME}.raw.gz"
+  ( cd "${WORKDIR}" && shasum -a 256 "${BASE_NAME}.raw.gz" > "${BASE_NAME}.raw.gz.sha256" )
+  echo "Wrote ${WORKDIR}/${BASE_NAME}.raw.gz (+ .sha256)"
 }
 
 # ---------------------------------------------------------------------------

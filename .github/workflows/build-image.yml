@@ -25,7 +25,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-utils cloud-image-utils dosfstools mtools gdisk zstd curl
+          sudo apt-get install -y -qq qemu-utils cloud-image-utils dosfstools mtools gdisk gzip curl
 
       - name: Build base + seed
         env:
@@ -37,8 +37,8 @@ jobs:
         with:
           name: k3s-image
           path: |
-            scripts/.k3s-build/k3s-base-*.raw.zst
-            scripts/.k3s-build/k3s-base-*.raw.zst.sha256
+            scripts/.k3s-build/k3s-base-*.raw.gz
+            scripts/.k3s-build/k3s-base-*.raw.gz.sha256
             scripts/.k3s-build/seed.img
           if-no-files-found: error
           retention-days: 7
@@ -48,5 +48,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            scripts/.k3s-build/k3s-base-*.raw.zst
-            scripts/.k3s-build/k3s-base-*.raw.zst.sha256
+            scripts/.k3s-build/k3s-base-*.raw.gz
+            scripts/.k3s-build/k3s-base-*.raw.gz.sha256
