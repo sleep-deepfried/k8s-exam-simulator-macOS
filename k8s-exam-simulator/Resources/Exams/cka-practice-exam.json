@@ -1,0 +1,941 @@
+{
+  "schemaVersion": 1,
+  "paper": {
+    "id": "cka-practice-exam",
+    "title": "CKA Practice Exam 1",
+    "summary": "20 tasks covering storage, scheduling, security, networking, Helm, Kustomize, RBAC, and troubleshooting for CKA preparation.",
+    "defaultTimeLimitSeconds": 7200
+  },
+  "questions": [
+    {
+      "order": 1,
+      "id": "db97a5ab-9452-4010-a3c9-75110462357f",
+      "title": "Dynamic PVC and Pod",
+      "domain": "storageManagement",
+      "primaryNamespace": "storage-task",
+      "stem": "Create a PersistentVolumeClaim named 'data-pvc' in namespace 'storage-task' using StorageClass 'standard' with 2Gi storage and ReadWriteOnce access mode. Then create a pod named 'data-pod' using the nginx image that mounts the PVC at /usr/share/nginx/html.",
+      "hint": "Define the PVC first with the correct storageClassName, then reference it in the pod spec under volumes and volumeMounts.",
+      "verificationScript": "kubectl get pvc data-pvc -n storage-task\nkubectl get pod data-pod -n storage-task",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pvc data-pvc -n storage-task",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod data-pod -n storage-task",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace storage-task"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data-pvc\n  namespace: storage-task\nspec:\n  storageClassName: standard\n  accessModes:\n    - ReadWriteOnce\n  resources:\n    requests:\n      storage: 2Gi"
+        },
+        {
+          "type": "text",
+          "value": "Save as data-pvc.yaml and apply, then create the pod:"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: data-pod\n  namespace: storage-task\nspec:\n  containers:\n    - name: nginx\n      image: nginx\n      volumeMounts:\n        - name: data-volume\n          mountPath: /usr/share/nginx/html\n  volumes:\n    - name: data-volume\n      persistentVolumeClaim:\n        claimName: data-pvc"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f data-pvc.yaml\nkubectl apply -f data-pod.yaml"
+        }
+      ]
+    },
+    {
+      "order": 2,
+      "id": "6ceec059-c7c7-4721-81bf-b64a95b520e7",
+      "title": "StorageClass configuration",
+      "domain": "storageManagement",
+      "primaryNamespace": "default",
+      "stem": "Create a StorageClass named '{PREFIX}-fast-local' with provisioner 'rancher.io/local-path' and volumeBindingMode 'WaitForFirstConsumer'. Set it as the default StorageClass by adding the annotation storageclass.kubernetes.io/is-default-class=true.",
+      "hint": "Use the annotation storageclass.kubernetes.io/is-default-class to control which StorageClass is the default. Patch existing defaults to remove the annotation.",
+      "verificationScript": "kubectl get sc fast-local",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get sc {PREFIX}-fast-local -o jsonpath='{.provisioner}|{.volumeBindingMode}|{.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}' | grep -qx 'rancher.io/local-path|WaitForFirstConsumer|true'",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: fast-local\n  annotations:\n    storageclass.kubernetes.io/is-default-class: \"true\"\nprovisioner: rancher.io/local-path\nvolumeBindingMode: WaitForFirstConsumer"
+        },
+        {
+          "type": "text",
+          "value": "Save as fast-local-sc.yaml and apply, then remove the default annotation from other StorageClasses:"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f fast-local-sc.yaml\nkubectl patch storageclass default-test -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"false\"}}}'\nkubectl patch storageclass local-path -p '{\"metadata\":{\"annotations\":{\"storageclass.kubernetes.io/is-default-class\":\"false\"}}}'"
+        }
+      ]
+    },
+    {
+      "order": 3,
+      "id": "d032f6fb-b5ca-4caf-9e40-cf5e5bee289a",
+      "title": "Manual storage with node affinity",
+      "domain": "storageManagement",
+      "primaryNamespace": "manual-storage",
+      "stem": "Create a PersistentVolume named '{PREFIX}-manual-pv' with 1Gi capacity, ReadWriteOnce access mode, hostPath /mnt/data, and nodeAffinity matching any one worker node in the cluster (use 'kubectl get nodes' to find available nodes). Create a PersistentVolumeClaim named 'manual-pvc' in namespace 'manual-storage' with storageClassName set to empty string requesting 1Gi. Create a pod named 'manual-pod' using busybox image (command: sleep 3600) that mounts the PVC at /data.",
+      "hint": "Set storageClassName to \"\" (empty string) on the PVC to bind to a specific PV without dynamic provisioning. Use spec.nodeAffinity on the PV to constrain it to a specific node.",
+      "verificationScript": "kubectl get pv manual-pv\nkubectl get pod manual-pod -n manual-storage",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pv {PREFIX}-manual-pv -o jsonpath='{.spec.nodeAffinity}' | grep -q kubernetes.io/hostname",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod manual-pod -n manual-storage -o jsonpath='{.status.phase}' | grep -qE 'Running|Pending'",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace manual-storage"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "# First, find a worker node:\n# kubectl get nodes -o jsonpath='{.items[0].metadata.name}'\n# Replace <NODE_NAME> below with the actual node name.\napiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: manual-pv\nspec:\n  capacity:\n    storage: 1Gi\n  accessModes:\n    - ReadWriteOnce\n  hostPath:\n    path: /mnt/data\n  nodeAffinity:\n    required:\n      nodeSelectorTerms:\n        - matchExpressions:\n            - key: kubernetes.io/hostname\n              operator: In\n              values:\n                - <NODE_NAME>"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: manual-pvc\n  namespace: manual-storage\nspec:\n  storageClassName: \"\"\n  accessModes:\n    - ReadWriteOnce\n  resources:\n    requests:\n      storage: 1Gi"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: manual-pod\n  namespace: manual-storage\nspec:\n  containers:\n    - name: busybox\n      image: busybox\n      command: [\"sleep\", \"3600\"]\n      volumeMounts:\n        - name: data-vol\n          mountPath: /data\n  volumes:\n    - name: data-vol\n      persistentVolumeClaim:\n        claimName: manual-pvc"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f manual-pv.yaml\nkubectl apply -f manual-pvc.yaml\nkubectl apply -f manual-pod.yaml"
+        }
+      ]
+    },
+    {
+      "order": 4,
+      "id": "4c4153db-eb89-4d91-851a-80de6b6d0e7a",
+      "title": "Deployment with HPA",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "scaling",
+      "stem": "Create a deployment named 'scaling-app' in namespace 'scaling' with 2 replicas using the nginx image. Set resource requests to cpu: 200m and memory: 256Mi, and limits to cpu: 500m and memory: 512Mi. Then create a HorizontalPodAutoscaler targeting 70% average CPU utilization with a minimum of 2 and maximum of 5 replicas.",
+      "hint": "Use kubectl autoscale or write an HPA manifest. Make sure the deployment has resource requests set, as the HPA needs them to calculate utilization.",
+      "verificationScript": "kubectl get deployment scaling-app -n scaling\nkubectl get hpa scaling-app -n scaling",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment scaling-app -n scaling",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get hpa scaling-app -n scaling",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace scaling"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: scaling-app\n  namespace: scaling\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: scaling-app\n  template:\n    metadata:\n      labels:\n        app: scaling-app\n    spec:\n      containers:\n        - name: nginx\n          image: nginx\n          resources:\n            requests:\n              cpu: 200m\n              memory: 256Mi\n            limits:\n              cpu: 500m\n              memory: 512Mi"
+        },
+        {
+          "type": "text",
+          "value": "Apply the deployment and then create the HPA:"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f scaling-app.yaml\nkubectl autoscale deployment scaling-app -n scaling --min=2 --max=5 --cpu-percent=70"
+        }
+      ]
+    },
+    {
+      "order": 5,
+      "id": "e4cf9a3e-a36a-4a39-97f6-42a499d65223",
+      "title": "Node affinity",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "scheduling",
+      "stem": "Pick any worker node in the cluster (use 'kubectl get nodes') and label it with disk=ssd. Then create a deployment named 'app-scheduling' in namespace 'scheduling' with 3 replicas using the nginx image. The deployment must use requiredDuringSchedulingIgnoredDuringExecution node affinity to schedule pods only on nodes with the label disk=ssd.",
+      "hint": "Use kubectl label to add the node label. In the pod spec, use spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution with a nodeSelectorTerms matchExpression.",
+      "verificationScript": "kubectl get deployment app-scheduling -n scheduling",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get nodes -l disk=ssd -o name | grep -q node",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment app-scheduling -n scheduling -o jsonpath='{.spec.template.spec.affinity.nodeAffinity}' | grep -q disk",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace scheduling\n# Pick a worker node and label it:\nNODE=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')\nkubectl label node $NODE disk=ssd"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app-scheduling\n  namespace: scheduling\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: app-scheduling\n  template:\n    metadata:\n      labels:\n        app: app-scheduling\n    spec:\n      affinity:\n        nodeAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            nodeSelectorTerms:\n              - matchExpressions:\n                  - key: disk\n                    operator: In\n                    values:\n                      - ssd\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f app-scheduling.yaml"
+        }
+      ]
+    },
+    {
+      "order": 6,
+      "id": "6e9b697a-c05f-41c7-836b-3d9bdc51054e",
+      "title": "Pod security with PSS labels",
+      "domain": "clusterArchitecture",
+      "primaryNamespace": "security",
+      "stem": "Label the namespace 'security' with pod-security.kubernetes.io/enforce=restricted. Then create a pod named 'secure-pod' in that namespace that complies with the restricted policy: set runAsNonRoot to true, runAsUser to 1000, seccompProfile type to RuntimeDefault, allowPrivilegeEscalation to false, and drop ALL capabilities. Use the nginx image.",
+      "hint": "The restricted Pod Security Standard requires specific securityContext fields. Set both pod-level and container-level security contexts. Use seccompProfile at the pod level and capabilities/allowPrivilegeEscalation at the container level.",
+      "verificationScript": "kubectl get pod secure-pod -n security",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod secure-pod -n security",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace security\nkubectl label namespace security pod-security.kubernetes.io/enforce=restricted"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: secure-pod\n  namespace: security\nspec:\n  securityContext:\n    runAsNonRoot: true\n    runAsUser: 1000\n    seccompProfile:\n      type: RuntimeDefault\n  containers:\n    - name: nginx\n      image: nginx\n      securityContext:\n        allowPrivilegeEscalation: false\n        capabilities:\n          drop:\n            - ALL"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f secure-pod.yaml"
+        }
+      ]
+    },
+    {
+      "order": 7,
+      "id": "b5d801d8-d1d1-4902-8328-fb230e2a840c",
+      "title": "Taints and tolerations",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "scheduling",
+      "stem": "Pick any worker node in the cluster (use 'kubectl get nodes') and taint it with special-workload=true:NoSchedule. Create a deployment named 'toleration-deploy' in namespace 'scheduling' with 2 replicas using nginx that has a toleration matching the taint. Also create a deployment named 'normal-deploy' with 2 replicas using nginx without any toleration. Verify that normal-deploy pods do not schedule on the tainted node.",
+      "hint": "Use kubectl taint to add the taint. In the tolerating deployment, add a toleration with key, operator, value, and effect matching the taint. The normal deployment should have no tolerations.",
+      "verificationScript": "kubectl get deployment toleration-deploy -n scheduling\nkubectl get deployment normal-deploy -n scheduling",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get nodes -o json | grep -q special-workload",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment toleration-deploy -n scheduling -o jsonpath='{.spec.template.spec.tolerations}' | grep -q special-workload",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment normal-deploy -n scheduling",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "# Pick a worker node and taint it:\nNODE=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')\nkubectl taint nodes $NODE special-workload=true:NoSchedule"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: toleration-deploy\n  namespace: scheduling\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: toleration-deploy\n  template:\n    metadata:\n      labels:\n        app: toleration-deploy\n    spec:\n      tolerations:\n        - key: special-workload\n          operator: Equal\n          value: \"true\"\n          effect: NoSchedule\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: normal-deploy\n  namespace: scheduling\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: normal-deploy\n  template:\n    metadata:\n      labels:\n        app: normal-deploy\n    spec:\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f toleration-deploy.yaml\nkubectl apply -f normal-deploy.yaml"
+        }
+      ]
+    },
+    {
+      "order": 8,
+      "id": "ba9363bb-7a2a-4d5c-92e8-4b0c7cab64a2",
+      "title": "StatefulSet and headless service",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "stateful",
+      "stem": "Create namespace 'stateful'. Create a headless Service named 'web-svc' with clusterIP set to None and selector app=web. Create a StatefulSet named 'web' with 3 replicas using the nginx image, serviceName 'web-svc', with a volumeClaimTemplate named 'www' requesting 1Gi from StorageClass 'cold' mounted at /usr/share/nginx/html.",
+      "hint": "A headless service has clusterIP: None. The StatefulSet's serviceName must match the headless service name. Use volumeClaimTemplates to create per-pod PVCs.",
+      "verificationScript": "kubectl get statefulset web -n stateful\nkubectl get svc web-svc -n stateful -o jsonpath='{.spec.clusterIP}'",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get statefulset web -n stateful",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get svc web-svc -n stateful -o jsonpath='{.spec.clusterIP}' | grep -q None",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace stateful"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc\n  namespace: stateful\nspec:\n  clusterIP: None\n  selector:\n    app: web\n  ports:\n    - port: 80\n      targetPort: 80"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: web\n  namespace: stateful\nspec:\n  replicas: 3\n  serviceName: web-svc\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n        - name: nginx\n          image: nginx\n          volumeMounts:\n            - name: www\n              mountPath: /usr/share/nginx/html\n  volumeClaimTemplates:\n    - metadata:\n        name: www\n      spec:\n        storageClassName: cold\n        accessModes:\n          - ReadWriteOnce\n        resources:\n          requests:\n            storage: 1Gi"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f web-svc.yaml\nkubectl apply -f web-statefulset.yaml"
+        }
+      ]
+    },
+    {
+      "order": 9,
+      "id": "d0ca3a16-a6c4-4e75-8181-2b4003e9d92a",
+      "title": "DNS configuration and debugging",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "dns-debug",
+      "stem": "Create a deployment named 'web-app' with 3 replicas using the nginx image in namespace 'dns-debug'. Create a ClusterIP service named 'web-svc' targeting the deployment. Create a debug pod named 'dns-test' using the busybox image (command: sleep 3600) with custom dnsConfig adding search domain 'dns-debug.svc.cluster.local'. From the dns-test pod, verify it can resolve 'web-svc' and 'web-svc.dns-debug.svc.cluster.local'.",
+      "hint": "Use spec.dnsConfig.searches to add custom DNS search domains. Use nslookup or wget from the busybox pod to test resolution.",
+      "verificationScript": "kubectl get deployment web-app -n dns-debug\nkubectl get pod dns-test -n dns-debug",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment web-app -n dns-debug",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod dns-test -n dns-debug",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace dns-debug"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web-app\n  namespace: dns-debug\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: web-app\n  template:\n    metadata:\n      labels:\n        app: web-app\n    spec:\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc\n  namespace: dns-debug\nspec:\n  selector:\n    app: web-app\n  ports:\n    - port: 80\n      targetPort: 80"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: dns-test\n  namespace: dns-debug\nspec:\n  dnsConfig:\n    searches:\n      - dns-debug.svc.cluster.local\n  containers:\n    - name: busybox\n      image: busybox\n      command: [\"sleep\", \"3600\"]"
+        },
+        {
+          "type": "text",
+          "value": "Apply all manifests, then verify DNS resolution:"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f web-app-deploy.yaml\nkubectl apply -f web-svc.yaml\nkubectl apply -f dns-test.yaml\nkubectl exec dns-test -n dns-debug -- nslookup web-svc\nkubectl exec dns-test -n dns-debug -- nslookup web-svc.dns-debug.svc.cluster.local"
+        }
+      ]
+    },
+    {
+      "order": 10,
+      "id": "a780c823-fff0-4722-a1cb-6f1aa7ed2f9d",
+      "title": "DNS service discovery",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "dns-config",
+      "stem": "Create a deployment named 'dns-app' with 2 replicas using the nginx image and a ClusterIP service named 'dns-svc' in namespace 'dns-config'. Create a pod named 'dns-tester' using the infoblox/dnstools image that runs nslookup on 'dns-svc' and 'dns-svc.dns-config.svc.cluster.local', saving the results to /tmp/dns-test.txt.",
+      "hint": "Use a command in the dns-tester pod that runs nslookup and redirects output to a file. You can use a shell command with sh -c.",
+      "verificationScript": "kubectl get deployment dns-app -n dns-config\nkubectl get pod dns-tester -n dns-config",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment dns-app -n dns-config",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod dns-tester -n dns-config",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace dns-config"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: dns-app\n  namespace: dns-config\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: dns-app\n  template:\n    metadata:\n      labels:\n        app: dns-app\n    spec:\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Service\nmetadata:\n  name: dns-svc\n  namespace: dns-config\nspec:\n  selector:\n    app: dns-app\n  ports:\n    - port: 80\n      targetPort: 80"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: dns-tester\n  namespace: dns-config\nspec:\n  containers:\n    - name: dnstools\n      image: infoblox/dnstools\n      command:\n        - sh\n        - -c\n        - \"nslookup dns-svc > /tmp/dns-test.txt && nslookup dns-svc.dns-config.svc.cluster.local >> /tmp/dns-test.txt && sleep 3600\""
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f dns-app-deploy.yaml\nkubectl apply -f dns-svc.yaml\nkubectl apply -f dns-tester.yaml"
+        }
+      ]
+    },
+    {
+      "order": 11,
+      "id": "94c3a925-fa7f-4489-90c9-edbb1b14597d",
+      "title": "Helm chart deployment",
+      "domain": "clusterArchitecture",
+      "primaryNamespace": "helm-test",
+      "stem": "Add the Bitnami Helm repository (https://charts.bitnami.com/bitnami). Install the nginx chart as release 'web-release' in namespace 'helm-test' with values: service.type=NodePort and replicaCount=2.",
+      "hint": "Use helm repo add and helm install with --set flags. Create the namespace with --create-namespace if it does not exist.",
+      "verificationScript": "helm list -n helm-test --short | grep web-release",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "helm list -n helm-test --short | grep -q web-release",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "helm repo add bitnami https://charts.bitnami.com/bitnami\nhelm repo update\nhelm install web-release bitnami/nginx \\\n  --namespace helm-test --create-namespace \\\n  --set service.type=NodePort \\\n  --set replicaCount=2"
+        }
+      ]
+    },
+    {
+      "order": 12,
+      "id": "3e5e6328-eb9d-4157-ba3b-6cdbfa6cbbc9",
+      "title": "Kustomize configuration",
+      "domain": "clusterArchitecture",
+      "primaryNamespace": "kustomize",
+      "stem": "Create a Kustomize directory structure at /tmp/exam/kustomize/ with a base directory containing a deployment (nginx image, 2 replicas) and a production overlay. The production overlay should set replicas to 3, add the label environment=production to the deployment, and generate a ConfigMap from a file containing HTML content for index.html. Apply the production overlay to namespace 'kustomize'.",
+      "hint": "Use kustomization.yaml in both base and overlay directories. Use replicas, commonLabels, and configMapGenerator in the overlay. Apply with kubectl apply -k.",
+      "verificationScript": "kubectl get deployment nginx -n kustomize",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment nginx -n kustomize",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "mkdir -p /tmp/exam/kustomize/base\nmkdir -p /tmp/exam/kustomize/overlays/production"
+        },
+        {
+          "type": "text",
+          "value": "Create the base deployment and kustomization:"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "# /tmp/exam/kustomize/base/deployment.yaml\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: nginx\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: nginx\n  template:\n    metadata:\n      labels:\n        app: nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "# /tmp/exam/kustomize/base/kustomization.yaml\napiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - deployment.yaml"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "echo '<html><body><h1>Production</h1></body></html>' > /tmp/exam/kustomize/overlays/production/index.html"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "# /tmp/exam/kustomize/overlays/production/kustomization.yaml\napiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - ../../base\nnamespace: kustomize\nreplicas:\n  - name: nginx\n    count: 3\ncommonLabels:\n  environment: production\nconfigMapGenerator:\n  - name: web-content\n    files:\n      - index.html"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace kustomize\nkubectl apply -k /tmp/exam/kustomize/overlays/production/"
+        }
+      ]
+    },
+    {
+      "order": 13,
+      "id": "eb602f52-a8ad-43cc-bedd-06c1a1f21e06",
+      "title": "Gateway API",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "gateway",
+      "stem": "Create a Gateway named 'main-gateway' in namespace 'gateway' with an HTTP listener on port 80. Create an HTTPRoute named 'app-routes' that routes path /app1 to service 'app1-svc' on port 8080 and path /app2 to service 'app2-svc' on port 8080. Create both backing deployments (app1 and app2 using nginx) and their corresponding services.",
+      "hint": "Install the Gateway API CRDs if not present. The Gateway references a GatewayClass, and the HTTPRoute references the Gateway via parentRefs.",
+      "verificationScript": "kubectl get gateway main-gateway -n gateway\nkubectl get httproute app-routes -n gateway",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get gateway main-gateway -n gateway",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get httproute app-routes -n gateway",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace gateway\nkubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/latest/download/standard-install.yaml"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app1\n  namespace: gateway\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: app1\n  template:\n    metadata:\n      labels:\n        app: app1\n    spec:\n      containers:\n        - name: nginx\n          image: nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app1-svc\n  namespace: gateway\nspec:\n  selector:\n    app: app1\n  ports:\n    - port: 8080\n      targetPort: 80\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app2\n  namespace: gateway\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: app2\n  template:\n    metadata:\n      labels:\n        app: app2\n    spec:\n      containers:\n        - name: nginx\n          image: nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: app2-svc\n  namespace: gateway\nspec:\n  selector:\n    app: app2\n  ports:\n    - port: 8080\n      targetPort: 80"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: main-gateway\n  namespace: gateway\nspec:\n  gatewayClassName: example\n  listeners:\n    - name: http\n      protocol: HTTP\n      port: 80"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: app-routes\n  namespace: gateway\nspec:\n  parentRefs:\n    - name: main-gateway\n  rules:\n    - matches:\n        - path:\n            type: PathPrefix\n            value: /app1\n      backendRefs:\n        - name: app1-svc\n          port: 8080\n    - matches:\n        - path:\n            type: PathPrefix\n            value: /app2\n      backendRefs:\n        - name: app2-svc\n          port: 8080"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f apps.yaml\nkubectl apply -f gateway.yaml\nkubectl apply -f httproute.yaml"
+        }
+      ]
+    },
+    {
+      "order": 14,
+      "id": "851dd57e-651a-4023-a714-a7f36e3b864c",
+      "title": "LimitRange and ResourceQuota",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "limits",
+      "stem": "Create a LimitRange named 'resource-limits' in namespace 'limits' with container defaults (cpu: 200m, memory: 256Mi), default requests (cpu: 100m, memory: 128Mi), and max limits (cpu: 500m, memory: 512Mi). Create a ResourceQuota named 'compute-quota' with hard limits: cpu=2, memory=2Gi, pods=5. Then create a deployment named 'test-limits' with 2 replicas using nginx (no explicit resources, so it inherits from the LimitRange).",
+      "hint": "LimitRange sets defaults for containers that don't specify their own resources. ResourceQuota limits total resource consumption in the namespace. Create the LimitRange and ResourceQuota first, then the deployment.",
+      "verificationScript": "kubectl get limitrange resource-limits -n limits\nkubectl get resourcequota compute-quota -n limits",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get limitrange resource-limits -n limits",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get resourcequota compute-quota -n limits",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace limits"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: LimitRange\nmetadata:\n  name: resource-limits\n  namespace: limits\nspec:\n  limits:\n    - type: Container\n      default:\n        cpu: 200m\n        memory: 256Mi\n      defaultRequest:\n        cpu: 100m\n        memory: 128Mi\n      max:\n        cpu: 500m\n        memory: 512Mi"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: ResourceQuota\nmetadata:\n  name: compute-quota\n  namespace: limits\nspec:\n  hard:\n    cpu: \"2\"\n    memory: 2Gi\n    pods: \"5\""
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: test-limits\n  namespace: limits\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: test-limits\n  template:\n    metadata:\n      labels:\n        app: test-limits\n    spec:\n      containers:\n        - name: nginx\n          image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f resource-limits.yaml\nkubectl apply -f compute-quota.yaml\nkubectl apply -f test-limits.yaml"
+        }
+      ]
+    },
+    {
+      "order": 15,
+      "id": "016290dd-4bd1-4a65-bc69-0fedc1a2cf9a",
+      "title": "HPA with resource consumer",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "monitoring",
+      "stem": "Create a deployment named 'resource-consumer' in namespace 'monitoring' with 3 replicas using the image gcr.io/kubernetes-e2e-test-images/resource-consumer:1.5. Set resource requests to cpu: 100m and memory: 128Mi, and limits to cpu: 200m and memory: 256Mi. Create a HorizontalPodAutoscaler targeting 50% CPU utilization with minimum 3 and maximum 6 replicas.",
+      "hint": "The resource-consumer image is designed for load testing. Make sure resource requests are set so the HPA can calculate utilization percentages.",
+      "verificationScript": "kubectl get deployment resource-consumer -n monitoring\nkubectl get hpa resource-consumer -n monitoring",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment resource-consumer -n monitoring",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get hpa resource-consumer -n monitoring",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace monitoring"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: resource-consumer\n  namespace: monitoring\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: resource-consumer\n  template:\n    metadata:\n      labels:\n        app: resource-consumer\n    spec:\n      containers:\n        - name: resource-consumer\n          image: gcr.io/kubernetes-e2e-test-images/resource-consumer:1.5\n          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            limits:\n              cpu: 200m\n              memory: 256Mi"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f resource-consumer.yaml\nkubectl autoscale deployment resource-consumer -n monitoring --min=3 --max=6 --cpu-percent=50"
+        }
+      ]
+    },
+    {
+      "order": 16,
+      "id": "97be598c-5c73-4680-889c-af239c60f171",
+      "title": "RBAC configuration",
+      "domain": "clusterArchitecture",
+      "primaryNamespace": "cluster-admin",
+      "stem": "Create a ServiceAccount named 'app-admin' in namespace 'cluster-admin'. Create a Role named 'app-admin' that allows: list, get, watch on pods; list, get, watch, update on deployments; create, delete on configmaps. Create a RoleBinding named 'app-admin' that binds the role to the service account. Finally, create a pod named 'admin-pod' using the bitnami/kubectl:latest image with the 'app-admin' ServiceAccount (command: sleep 3600).",
+      "hint": "Roles define permissions within a namespace. RoleBindings link a Role to a subject (ServiceAccount, User, or Group). Make sure the RoleBinding references both the Role and the ServiceAccount correctly.",
+      "verificationScript": "kubectl get sa app-admin -n cluster-admin\nkubectl get role app-admin -n cluster-admin\nkubectl get rolebinding app-admin -n cluster-admin",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get sa app-admin -n cluster-admin",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get role app-admin -n cluster-admin",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get rolebinding app-admin -n cluster-admin",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace cluster-admin\nkubectl create serviceaccount app-admin -n cluster-admin"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: app-admin\n  namespace: cluster-admin\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"pods\"]\n    verbs: [\"list\", \"get\", \"watch\"]\n  - apiGroups: [\"apps\"]\n    resources: [\"deployments\"]\n    verbs: [\"list\", \"get\", \"watch\", \"update\"]\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    verbs: [\"create\", \"delete\"]"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: app-admin\n  namespace: cluster-admin\nsubjects:\n  - kind: ServiceAccount\n    name: app-admin\n    namespace: cluster-admin\nroleRef:\n  kind: Role\n  name: app-admin\n  apiGroup: rbac.authorization.k8s.io"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: admin-pod\n  namespace: cluster-admin\nspec:\n  serviceAccountName: app-admin\n  containers:\n    - name: kubectl\n      image: bitnami/kubectl:latest\n      command: [\"sleep\", \"3600\"]"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f role.yaml\nkubectl apply -f rolebinding.yaml\nkubectl apply -f admin-pod.yaml"
+        }
+      ]
+    },
+    {
+      "order": 17,
+      "id": "d964ef21-d38f-413c-9bbe-ec576ad141dd",
+      "title": "Network policies chain",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "network",
+      "stem": "Create deployments named 'web', 'api', and 'db' (each with 1 replica using nginx) in namespace 'network', each with a matching label app=<name>. Create three NetworkPolicies: 'web-policy' allowing web pods to only egress to api pods, 'api-policy' allowing api pods ingress from web and egress to db, and 'db-policy' allowing db pods ingress only from api pods.",
+      "hint": "NetworkPolicies use podSelector to target pods and ingress/egress rules with podSelector to allow traffic from/to specific pods. Set policyTypes to specify whether you are controlling Ingress, Egress, or both.",
+      "verificationScript": "kubectl get networkpolicy web-policy -n network\nkubectl get networkpolicy api-policy -n network\nkubectl get networkpolicy db-policy -n network",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get networkpolicy web-policy -n network",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get networkpolicy api-policy -n network",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get networkpolicy db-policy -n network",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace network\nkubectl create deployment web --image=nginx -n network\nkubectl create deployment api --image=nginx -n network\nkubectl create deployment db --image=nginx -n network"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-policy\n  namespace: network\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes:\n    - Egress\n  egress:\n    - to:\n        - podSelector:\n            matchLabels:\n              app: api"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: api-policy\n  namespace: network\nspec:\n  podSelector:\n    matchLabels:\n      app: api\n  policyTypes:\n    - Ingress\n    - Egress\n  ingress:\n    - from:\n        - podSelector:\n            matchLabels:\n              app: web\n  egress:\n    - to:\n        - podSelector:\n            matchLabels:\n              app: db"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: db-policy\n  namespace: network\nspec:\n  podSelector:\n    matchLabels:\n      app: db\n  policyTypes:\n    - Ingress\n  ingress:\n    - from:\n        - podSelector:\n            matchLabels:\n              app: api"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f web-policy.yaml\nkubectl apply -f api-policy.yaml\nkubectl apply -f db-policy.yaml"
+        }
+      ]
+    },
+    {
+      "order": 18,
+      "id": "bd133085-750d-4ee1-95a2-5ee14076e485",
+      "title": "Rolling updates and rollback",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "upgrade",
+      "stem": "Create a deployment named 'app-v1' in namespace 'upgrade' with 4 replicas using nginx:1.19. Set the rolling update strategy with maxUnavailable=1 and maxSurge=1. Update the deployment image to nginx:1.20, then save the rollout history to /tmp/exam/rollout-history.txt, and finally rollback to the previous version (nginx:1.19).",
+      "hint": "Use kubectl set image to update the deployment. Use kubectl rollout history to view revision history and kubectl rollout undo to rollback.",
+      "verificationScript": "kubectl get deployment app-v1 -n upgrade",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment app-v1 -n upgrade",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace upgrade"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app-v1\n  namespace: upgrade\nspec:\n  replicas: 4\n  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 1\n      maxSurge: 1\n  selector:\n    matchLabels:\n      app: app-v1\n  template:\n    metadata:\n      labels:\n        app: app-v1\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.19"
+        },
+        {
+          "type": "text",
+          "value": "Apply the deployment, update the image, save history, and rollback:"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f app-v1.yaml\nkubectl set image deployment/app-v1 nginx=nginx:1.20 -n upgrade\nkubectl rollout status deployment/app-v1 -n upgrade\nmkdir -p /tmp/exam\nkubectl rollout history deployment/app-v1 -n upgrade > /tmp/exam/rollout-history.txt\nkubectl rollout undo deployment/app-v1 -n upgrade"
+        }
+      ]
+    },
+    {
+      "order": 19,
+      "id": "a9376b3b-cc78-479e-b39c-1b6a72533b4c",
+      "title": "Pod priority and anti-affinity",
+      "domain": "workloadScheduling",
+      "primaryNamespace": "scheduling",
+      "stem": "Create two PriorityClasses: '{PREFIX}-high-priority' with value 1000 and '{PREFIX}-low-priority' with value 100 (both with globalDefault false and preemptionPolicy PreemptLowerPriority). Create a pod named 'high-priority' in namespace 'scheduling' using nginx with priorityClassName '{PREFIX}-high-priority', and a pod named 'low-priority' using nginx with priorityClassName '{PREFIX}-low-priority'. Both pods should have podAntiAffinity (requiredDuringSchedulingIgnoredDuringExecution) ensuring they do not land on the same node as the other pod.",
+      "hint": "PriorityClasses are cluster-scoped. Use podAntiAffinity with a labelSelector matching the other pod's labels and topologyKey kubernetes.io/hostname.",
+      "verificationScript": "kubectl get priorityclass high-priority\nkubectl get priorityclass low-priority",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get priorityclass {PREFIX}-high-priority -o jsonpath='{.value}' | grep -qx '1000'",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get priorityclass {PREFIX}-low-priority -o jsonpath='{.value}' | grep -qx '100'",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: high-priority\nvalue: 1000\nglobalDefault: false\npreemptionPolicy: PreemptLowerPriority\n---\napiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: low-priority\nvalue: 100\nglobalDefault: false\npreemptionPolicy: PreemptLowerPriority"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: high-priority\n  namespace: scheduling\n  labels:\n    priority: high\nspec:\n  priorityClassName: high-priority\n  affinity:\n    podAntiAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n        - labelSelector:\n            matchLabels:\n              priority: low\n          topologyKey: kubernetes.io/hostname\n  containers:\n    - name: nginx\n      image: nginx\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: low-priority\n  namespace: scheduling\n  labels:\n    priority: low\nspec:\n  priorityClassName: low-priority\n  affinity:\n    podAntiAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n        - labelSelector:\n            matchLabels:\n              priority: high\n          topologyKey: kubernetes.io/hostname\n  containers:\n    - name: nginx\n      image: nginx"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl apply -f priority-classes.yaml\nkubectl apply -f priority-pods.yaml"
+        }
+      ]
+    },
+    {
+      "order": 20,
+      "id": "9c2c8ad7-a522-4638-8f63-5ba0677ee3b5",
+      "title": "Troubleshoot application",
+      "domain": "troubleshooting",
+      "primaryNamespace": "troubleshoot",
+      "stem": "In namespace 'troubleshoot', apply the following deployment manifest which has three issues, then fix all of them. The issues are: the container port is set to 8080 instead of 80, the memory limit is too low at 32Mi, and the liveness probe is pointing to the wrong port (8080). Fix all three: set the container port to 80, increase the memory limit to 256Mi, and update the liveness probe to use port 80.\n\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: failing-app\n  namespace: troubleshoot\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: failing-app\n  template:\n    metadata:\n      labels:\n        app: failing-app\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.25\n        ports:\n        - containerPort: 8080\n        resources:\n          limits:\n            memory: 32Mi\n        livenessProbe:\n          httpGet:\n            path: /\n            port: 8080\n          initialDelaySeconds: 5\n          periodSeconds: 10",
+      "hint": "Apply the manifest first with 'kubectl apply -f', then use 'kubectl patch' or 'kubectl edit' to fix all three issues: containerPort, memory limit, and livenessProbe port.",
+      "verificationScript": "kubectl rollout status deployment/failing-app -n troubleshoot --timeout=120s",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl rollout status deployment/failing-app -n troubleshoot --timeout=120s",
+          "expectExitCode": 0,
+          "timeoutSeconds": 120
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace troubleshoot\n\n# Apply the broken manifest\ncat <<EOF | kubectl apply -f -\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: failing-app\n  namespace: troubleshoot\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: failing-app\n  template:\n    metadata:\n      labels:\n        app: failing-app\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.25\n        ports:\n        - containerPort: 8080\n        resources:\n          limits:\n            memory: 32Mi\n        livenessProbe:\n          httpGet:\n            path: /\n            port: 8080\n          initialDelaySeconds: 5\n          periodSeconds: 10\nEOF"
+        },
+        {
+          "type": "text",
+          "value": "Fix all three issues with a JSON patch:"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl patch deployment failing-app -n troubleshoot --type='json' -p='[\n  {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/ports/0/containerPort\", \"value\": 80},\n  {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/resources/limits/memory\", \"value\": \"256Mi\"},\n  {\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/livenessProbe/httpGet/port\", \"value\": 80}\n]'\nkubectl rollout status deployment/failing-app -n troubleshoot --timeout=120s"
+        }
+      ]
+    }
+  ]
+}

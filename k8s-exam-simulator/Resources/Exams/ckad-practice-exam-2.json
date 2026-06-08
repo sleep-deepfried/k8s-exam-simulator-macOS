@@ -1,0 +1,604 @@
+{
+  "schemaVersion": 1,
+  "paper": {
+    "id": "ckad-practice-exam-2",
+    "title": "CKAD Practice Exam 2",
+    "summary": "20 tasks covering core concepts, multi-container pods, deployments, configuration, observability, services, state management, troubleshooting, and more for CKAD preparation.",
+    "defaultTimeLimitSeconds": 7200
+  },
+  "questions": [
+    {
+      "order": 1,
+      "id": "bdd59ca4-e728-4cbf-af79-fb443699709e",
+      "title": "Namespace and Pod with labels",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "core-concepts",
+      "stem": "In namespace 'core-concepts', create a pod named 'nginx-pod' with image nginx, labels app=web and env=prod.",
+      "hint": "Use `kubectl run` with `--labels` flag or apply a YAML manifest.",
+      "verificationScript": "kubectl get pod nginx-pod -n core-concepts --show-labels",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod nginx-pod -n core-concepts -o jsonpath='{.metadata.labels.app}' | grep -q web",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace core-concepts\nkubectl run nginx-pod --image=nginx -n core-concepts --labels=\"app=web,env=prod\""
+        }
+      ]
+    },
+    {
+      "order": 2,
+      "id": "0a1196aa-1f92-4ba1-81d8-4b0c1e9cfb7f",
+      "title": "Multi-container pod with shared volume",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "multi-container",
+      "stem": "In namespace 'multi-container', create a pod named 'multi-container-pod' with two containers sharing a volume. The main container uses nginx with the volume at /var/log. The sidecar uses busybox and writes timestamps to /var/log/app.log every 5 seconds.",
+      "hint": "Use an emptyDir volume shared between both containers.",
+      "verificationScript": "kubectl get pod multi-container-pod -n multi-container; kubectl exec multi-container-pod -n multi-container -c main-container -- cat /var/log/app.log",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod multi-container-pod -n multi-container -o jsonpath='{.status.phase}' | grep -q Running",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: multi-container-pod\n  namespace: multi-container\nspec:\n  containers:\n  - name: main-container\n    image: nginx\n    volumeMounts:\n    - name: log-volume\n      mountPath: /var/log\n    - name: log-volume\n      mountPath: /var/log/nginx\n      subPath: nginx\n  - name: sidecar-container\n    image: busybox\n    command: ['sh', '-c', 'while true; do echo $(date) >> /var/log/app.log; sleep 5; done']\n    volumeMounts:\n    - name: log-volume\n      mountPath: /var/log\n  volumes:\n  - name: log-volume\n    emptyDir: {}"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace multi-container\nkubectl apply -f multi-container-pod.yaml"
+        }
+      ]
+    },
+    {
+      "order": 3,
+      "id": "be570583-7c11-47e8-992a-2658fe7d9e63",
+      "title": "Deployment and Service",
+      "domain": "applicationDeployment",
+      "primaryNamespace": "pod-design",
+      "stem": "In namespace 'pod-design', create a deployment named 'frontend' with 3 replicas using nginx:1.19.0 with labels app=frontend,tier=frontend, and a ClusterIP service named 'frontend-svc' targeting those pods on port 80.",
+      "hint": "Make sure the service selector matches the pod labels exactly.",
+      "verificationScript": "kubectl get deployment frontend -n pod-design; kubectl get svc frontend-svc -n pod-design",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get deployment frontend -n pod-design -o jsonpath='{.status.readyReplicas}' | grep -q 3",
+          "expectExitCode": 0,
+          "timeoutSeconds": 120
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: frontend\n  namespace: pod-design\n  labels:\n    app: frontend\n    tier: frontend\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: frontend\n      tier: frontend\n  template:\n    metadata:\n      labels:\n        app: frontend\n        tier: frontend\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.19.0\n        ports:\n        - containerPort: 80\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: frontend-svc\n  namespace: pod-design\nspec:\n  selector:\n    app: frontend\n    tier: frontend\n  ports:\n  - port: 80\n    targetPort: 80\n  type: ClusterIP"
+        }
+      ]
+    },
+    {
+      "order": 4,
+      "id": "e11862f4-6c39-43d1-9c75-1ede0d895111",
+      "title": "ConfigMap, Secret, and Pod",
+      "domain": "configEnvSecurity",
+      "primaryNamespace": "configuration",
+      "stem": "In namespace 'configuration', create a ConfigMap 'app-config' with DB_HOST=mysql, DB_PORT=3306, DB_NAME=myapp. Create a Secret 'app-secret' with DB_USER=admin, DB_PASSWORD=s3cr3t. Create a Pod 'app-pod' using nginx that loads the ConfigMap as env vars via envFrom and mounts the Secret as a volume at /etc/app-secret.",
+      "hint": "Use `envFrom` with `configMapRef` for env vars and a `secret` volume for file mount.",
+      "verificationScript": "kubectl exec app-pod -n configuration -- env | grep DB_HOST; kubectl exec app-pod -n configuration -- ls /etc/app-secret",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl exec app-pod -n configuration -- env | grep -q DB_HOST=mysql",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace configuration\nkubectl create configmap app-config -n configuration --from-literal=DB_HOST=mysql --from-literal=DB_PORT=3306 --from-literal=DB_NAME=myapp\nkubectl create secret generic app-secret -n configuration --from-literal=DB_USER=admin --from-literal=DB_PASSWORD=s3cr3t"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: app-pod\n  namespace: configuration\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    envFrom:\n    - configMapRef:\n        name: app-config\n    volumeMounts:\n    - name: secret-volume\n      mountPath: /etc/app-secret\n      readOnly: true\n  volumes:\n  - name: secret-volume\n    secret:\n      secretName: app-secret"
+        }
+      ]
+    },
+    {
+      "order": 5,
+      "id": "6932251c-735b-40b1-abad-7f94e391167c",
+      "title": "Probes and resource limits",
+      "domain": "observabilityAndMaintenance",
+      "primaryNamespace": "observability",
+      "stem": "In namespace 'observability', create a pod named 'probes-pod' using nginx with resource requests (cpu: 100m, memory: 128Mi), limits (cpu: 200m, memory: 256Mi), a liveness probe (HTTP GET /healthz on port 80, period 5s), and a readiness probe (HTTP GET / on port 80, period 3s).",
+      "hint": "Set `initialDelaySeconds` to give the container time to start before probes begin.",
+      "verificationScript": "kubectl get pod probes-pod -n observability -o yaml | grep -A10 livenessProbe",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod probes-pod -n observability",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: probes-pod\n  namespace: observability\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    resources:\n      requests:\n        cpu: 100m\n        memory: 128Mi\n      limits:\n        cpu: 200m\n        memory: 256Mi\n    livenessProbe:\n      httpGet:\n        path: /healthz\n        port: 80\n      initialDelaySeconds: 10\n      periodSeconds: 5\n    readinessProbe:\n      httpGet:\n        path: /\n        port: 80\n      initialDelaySeconds: 5\n      periodSeconds: 3"
+        }
+      ]
+    },
+    {
+      "order": 6,
+      "id": "2b9c0a15-e579-4615-b8b4-db19430324a3",
+      "title": "Service types",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "services",
+      "stem": "In namespace 'services', create a deployment 'web-app' with 3 replicas using nginx:alpine, and three services: 'web-svc-cluster' (ClusterIP on port 80), 'web-svc-nodeport' (NodePort on port 80, nodePort 30080), and 'web-svc-lb' (LoadBalancer on port 80). All services should select pods with label app=web.",
+      "hint": "Only the type field differs between the three services.",
+      "verificationScript": "kubectl get svc -n services",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get svc web-svc-cluster -n services",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get svc web-svc-nodeport -n services",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get svc web-svc-lb -n services",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: services\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web-app\n  namespace: services\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:alpine\n        ports:\n        - containerPort: 80\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc-cluster\n  namespace: services\nspec:\n  type: ClusterIP\n  selector:\n    app: web\n  ports:\n  - port: 80\n    targetPort: 80\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc-nodeport\n  namespace: services\nspec:\n  type: NodePort\n  selector:\n    app: web\n  ports:\n  - port: 80\n    targetPort: 80\n    nodePort: 30080\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc-lb\n  namespace: services\nspec:\n  type: LoadBalancer\n  selector:\n    app: web\n  ports:\n  - port: 80\n    targetPort: 80"
+        }
+      ]
+    },
+    {
+      "order": 7,
+      "id": "11997a57-1c13-4342-9326-130f4c437737",
+      "title": "PV, PVC, and MySQL pod",
+      "domain": "configEnvSecurity",
+      "primaryNamespace": "state",
+      "stem": "In namespace 'state', create a PersistentVolume '{PREFIX}-db-pv' with 1Gi capacity, ReadWriteOnce, hostPath /mnt/data, Retain policy. Create a PVC 'db-pvc' in 'state' requesting 500Mi. Create a pod 'db-pod' using mysql:5.7 with MYSQL_ROOT_PASSWORD=rootpassword, MYSQL_DATABASE=mydb, mounting the PVC at /var/lib/mysql.",
+      "hint": "PVs are cluster-scoped; PVCs and pods are namespace-scoped.",
+      "verificationScript": "kubectl get pv db-pv; kubectl get pvc db-pvc -n state; kubectl get pod db-pod -n state",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pv {PREFIX}-db-pv -o jsonpath='{.spec.capacity.storage}|{.spec.accessModes[0]}|{.spec.persistentVolumeReclaimPolicy}|{.spec.hostPath.path}' | grep -qx '1Gi|ReadWriteOnce|Retain|/mnt/data'",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pvc db-pvc -n state",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: state\n---\napiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: db-pv\nspec:\n  capacity:\n    storage: 1Gi\n  accessModes:\n  - ReadWriteOnce\n  persistentVolumeReclaimPolicy: Retain\n  hostPath:\n    path: /mnt/data\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: db-pvc\n  namespace: state\nspec:\n  accessModes:\n  - ReadWriteOnce\n  resources:\n    requests:\n      storage: 500Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: db-pod\n  namespace: state\nspec:\n  containers:\n  - name: mysql\n    image: mysql:5.7\n    env:\n    - name: MYSQL_ROOT_PASSWORD\n      value: rootpassword\n    - name: MYSQL_DATABASE\n      value: mydb\n    volumeMounts:\n    - name: db-storage\n      mountPath: /var/lib/mysql\n  volumes:\n  - name: db-storage\n    persistentVolumeClaim:\n      claimName: db-pvc"
+        }
+      ]
+    },
+    {
+      "order": 8,
+      "id": "86cd67bc-5d1a-43f4-8d36-70d436defea5",
+      "title": "CronJob",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "pod-design",
+      "stem": "Create a CronJob named 'backup-job' in namespace 'pod-design' that runs every 5 minutes using busybox. The job should echo backup start/end timestamps and sleep 30 seconds between them. Set activeDeadlineSeconds to 100.",
+      "hint": "Cron expression for every 5 minutes is \"*/5 * * * *\".",
+      "verificationScript": "kubectl get cronjob backup-job -n pod-design",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get cronjob backup-job -n pod-design",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: backup-job\n  namespace: pod-design\nspec:\n  schedule: \"*/5 * * * *\"\n  jobTemplate:\n    spec:\n      activeDeadlineSeconds: 100\n      template:\n        spec:\n          containers:\n          - name: backup\n            image: busybox\n            command: ['sh', '-c', 'echo Backup started: $(date); sleep 30; echo Backup completed: $(date)']\n          restartPolicy: OnFailure"
+        }
+      ]
+    },
+    {
+      "order": 9,
+      "id": "0d333b3f-298d-4d62-b29c-300d5a3e3499",
+      "title": "Troubleshoot broken deployment",
+      "domain": "observabilityAndMaintenance",
+      "primaryNamespace": "troubleshooting",
+      "stem": "In namespace 'troubleshooting', a team member deployed the following manifest but the pods are crash-looping. Apply the manifest below, then diagnose and fix the deployment so all pods run successfully.\n\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: broken-deployment\n  namespace: troubleshooting\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: broken-deployment\n  template:\n    metadata:\n      labels:\n        app: broken-deployment\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.25\n        resources:\n          limits:\n            memory: 4Mi\n        ports:\n        - containerPort: 80",
+      "hint": "Check pod events and logs. The memory limit is set to 4Mi which is too low for nginx \u2014 the container gets OOMKilled. Increase it to at least 128Mi.",
+      "verificationScript": "kubectl rollout status deployment/broken-deployment -n troubleshooting --timeout=60s",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl rollout status deployment/broken-deployment -n troubleshooting --timeout=60s",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace troubleshooting\n\n# Apply the broken manifest first\ncat <<EOF | kubectl apply -f -\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: broken-deployment\n  namespace: troubleshooting\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: broken-deployment\n  template:\n    metadata:\n      labels:\n        app: broken-deployment\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.25\n        resources:\n          limits:\n            memory: 4Mi\n        ports:\n        - containerPort: 80\nEOF"
+        },
+        {
+          "type": "text",
+          "value": "Diagnose: pods will show OOMKilled or CrashLoopBackOff"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl get pods -n troubleshooting\nkubectl describe pod -l app=broken-deployment -n troubleshooting\n# Last State: Terminated, Reason: OOMKilled"
+        },
+        {
+          "type": "text",
+          "value": "Fix: increase the memory limit"
+        },
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl patch deployment broken-deployment -n troubleshooting --type='json' \\\n  -p='[{\"op\": \"replace\", \"path\": \"/spec/template/spec/containers/0/resources/limits/memory\", \"value\": \"128Mi\"}]'\nkubectl rollout status deployment/broken-deployment -n troubleshooting --timeout=60s"
+        }
+      ]
+    },
+    {
+      "order": 10,
+      "id": "4c2c71e3-ceb9-4143-ba7c-8d9d9cb7e32a",
+      "title": "NetworkPolicy with ingress and egress",
+      "domain": "servicesAndNetworking",
+      "primaryNamespace": "networking",
+      "stem": "In namespace 'networking', create pods: 'secure-db' (label app=db, postgres:12), 'frontend' (label role=frontend, nginx), 'monitoring' (label role=monitoring, nginx). Create a NetworkPolicy 'db-network-policy' that allows ingress to db pods only from frontend pods on port 5432, and egress from db pods only to monitoring pods on port 8080.",
+      "hint": "Use both `policyTypes: [Ingress, Egress]` and define both sections.",
+      "verificationScript": "kubectl get networkpolicy db-network-policy -n networking",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get networkpolicy db-network-policy -n networking",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: networking\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: secure-db\n  namespace: networking\n  labels:\n    app: db\nspec:\n  containers:\n  - name: postgres\n    image: postgres:12\n    env:\n    - name: POSTGRES_PASSWORD\n      value: password\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: frontend\n  namespace: networking\n  labels:\n    role: frontend\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: monitoring\n  namespace: networking\n  labels:\n    role: monitoring\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: db-network-policy\n  namespace: networking\nspec:\n  podSelector:\n    matchLabels:\n      app: db\n  policyTypes:\n  - Ingress\n  - Egress\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: frontend\n    ports:\n    - protocol: TCP\n      port: 5432\n  egress:\n  - to:\n    - podSelector:\n        matchLabels:\n          role: monitoring\n    ports:\n    - protocol: TCP\n      port: 8080"
+        }
+      ]
+    },
+    {
+      "order": 11,
+      "id": "047a3390-6b3b-42f0-a322-92292726f2cc",
+      "title": "Security context",
+      "domain": "configEnvSecurity",
+      "primaryNamespace": "security",
+      "stem": "In namespace 'security', create a pod named 'secure-app' with nginx:alpine that runs as non-root user 1000, drops all capabilities, and uses a read-only root filesystem.",
+      "hint": "Set `runAsNonRoot: true` and `runAsUser: 1000` in `securityContext`.",
+      "verificationScript": "kubectl get pod secure-app -n security -o yaml | grep -A5 securityContext",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod secure-app -n security",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: secure-app\n  namespace: security\nspec:\n  securityContext:\n    runAsUser: 1000\n    runAsNonRoot: true\n  containers:\n  - name: nginx\n    image: nginx:alpine\n    securityContext:\n      capabilities:\n        drop: [\"ALL\"]\n      readOnlyRootFilesystem: true\n      runAsNonRoot: true"
+        }
+      ]
+    },
+    {
+      "order": 12,
+      "id": "d5090d16-34c2-4eca-af16-7c4d0cc5cb5f",
+      "title": "ConfigMap from file and volume mount",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "config-app",
+      "stem": "In namespace 'config-app', create a file at /tmp/app.properties with the content: APP_COLOR=blue and APP_MODE=production (one per line). Create a ConfigMap named 'app-config' in namespace 'config-app' from this file. Then create a pod named 'config-pod' using image 'nginx:1.25' in namespace 'config-app' that mounts this ConfigMap as a volume at '/etc/app-config'.",
+      "hint": "Use 'kubectl create configmap --from-file' to create the ConfigMap, then reference it in a pod spec with a volume and volumeMount.",
+      "verificationScript": "kubectl get configmap app-config -n config-app\nkubectl describe pod config-pod -n config-app",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get configmap app-config -n config-app -o jsonpath='{.data}' | grep -q APP_COLOR",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod config-pod -n config-app -o jsonpath='{.spec.volumes[*].configMap.name}' | grep -q app-config",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace config-app\n\ncat > /tmp/app.properties << 'EOF'\nAPP_COLOR=blue\nAPP_MODE=production\nEOF\n\nkubectl create configmap app-config --from-file=/tmp/app.properties -n config-app"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: config-pod\n  namespace: config-app\nspec:\n  containers:\n  - name: nginx\n    image: nginx:1.25\n    volumeMounts:\n    - name: config-volume\n      mountPath: /etc/app-config\n  volumes:\n  - name: config-volume\n    configMap:\n      name: app-config"
+        }
+      ]
+    },
+    {
+      "order": 13,
+      "id": "303b995b-9a08-466f-ad02-6f38f26deaf1",
+      "title": "Job with backoff limit",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "jobs",
+      "stem": "In namespace 'jobs', create a Job named 'data-processor' with busybox that processes 5 items (echoing each with a 2-second delay). Set backoffLimit to 4 and activeDeadlineSeconds to 30.",
+      "hint": "Use a shell loop in the command.",
+      "verificationScript": "kubectl get job data-processor -n jobs",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get job data-processor -n jobs",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: data-processor\n  namespace: jobs\nspec:\n  backoffLimit: 4\n  activeDeadlineSeconds: 30\n  template:\n    spec:\n      containers:\n      - name: processor\n        image: busybox\n        command: ['sh', '-c', 'for i in $(seq 1 5); do echo Processing item $i; sleep 2; done']\n      restartPolicy: Never"
+        }
+      ]
+    },
+    {
+      "order": 14,
+      "id": "66b1d045-c54f-469c-985f-9b0dbe545a9d",
+      "title": "Init container",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "init-containers",
+      "stem": "In namespace 'init-containers', create a Service 'myservice', and a Pod 'app-with-init' that has an init container waiting for 'myservice' DNS to resolve before the main nginx container starts. Both containers share an emptyDir volume at /shared.",
+      "hint": "Use `nslookup` in a loop as the init container command.",
+      "verificationScript": "kubectl get pod app-with-init -n init-containers",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod app-with-init -n init-containers -o jsonpath='{.status.phase}' | grep -q Running",
+          "expectExitCode": 0,
+          "timeoutSeconds": 120
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: init-containers\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: myservice\n  namespace: init-containers\nspec:\n  ports:\n  - port: 80\n    targetPort: 80\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: app-with-init\n  namespace: init-containers\nspec:\n  initContainers:\n  - name: init-myservice\n    image: busybox:1.28\n    command: ['sh', '-c', 'until nslookup myservice.init-containers.svc.cluster.local; do echo waiting for myservice; sleep 2; done']\n    volumeMounts:\n    - name: shared\n      mountPath: /shared\n  containers:\n  - name: nginx\n    image: nginx\n    volumeMounts:\n    - name: shared\n      mountPath: /shared\n  volumes:\n  - name: shared\n    emptyDir: {}"
+        }
+      ]
+    },
+    {
+      "order": 15,
+      "id": "de3018ff-adde-40df-9c2d-ec28e9298cb2",
+      "title": "Helm basics",
+      "domain": "applicationDeployment",
+      "primaryNamespace": "helm-basics",
+      "stem": "Create namespace 'helm-basics'. Add the Bitnami Helm repository, install the nginx chart as release 'nginx-release' in the helm-basics namespace, and save the release notes to /tmp/release-notes.txt.",
+      "hint": "Use `helm get notes` to retrieve release notes.",
+      "verificationScript": "helm list -n helm-basics; cat /tmp/release-notes.txt",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "helm list -n helm-basics --short | grep -q nginx-release",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace helm-basics\nhelm repo add bitnami https://charts.bitnami.com/bitnami\nhelm repo update\nhelm install nginx-release bitnami/nginx --namespace helm-basics\nhelm get notes nginx-release --namespace helm-basics > /tmp/release-notes.txt"
+        }
+      ]
+    },
+    {
+      "order": 16,
+      "id": "76d4b792-76c3-45e6-915f-0e03a1559922",
+      "title": "Multiple health probes",
+      "domain": "observabilityAndMaintenance",
+      "primaryNamespace": "health-checks",
+      "stem": "In namespace 'health-checks', create a pod named 'health-check-pod' using nginx with all three probe types: startup probe (HTTP GET / on port 80, period 3s), liveness probe (HTTP GET / on port 80, period 5s), and readiness probe (HTTP GET / on port 80, period 3s). Set failureThreshold to 3 for all probes.",
+      "hint": "Startup probe prevents liveness/readiness from running until it succeeds.",
+      "verificationScript": "kubectl get pod health-check-pod -n health-checks -o yaml | grep -A5 startupProbe",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get pod health-check-pod -n health-checks",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: health-check-pod\n  namespace: health-checks\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    ports:\n    - containerPort: 80\n    startupProbe:\n      httpGet:\n        path: /\n        port: 80\n      periodSeconds: 3\n      failureThreshold: 3\n    livenessProbe:\n      httpGet:\n        path: /\n        port: 80\n      periodSeconds: 5\n      failureThreshold: 3\n    readinessProbe:\n      httpGet:\n        path: /\n        port: 80\n      periodSeconds: 3\n      failureThreshold: 3"
+        }
+      ]
+    },
+    {
+      "order": 17,
+      "id": "f8954aa3-20c8-4641-afa3-fbc3e391f97c",
+      "title": "Pod lifecycle hooks",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "pod-lifecycle",
+      "stem": "In namespace 'pod-lifecycle', create a pod named 'lifecycle-pod' using nginx with postStart hook that writes \"Welcome to the pod!\" to /usr/share/nginx/html/welcome.txt, and preStop hook that sleeps 10 seconds. Set terminationGracePeriodSeconds to 30.",
+      "hint": "Lifecycle hooks use `exec.command` format.",
+      "verificationScript": "kubectl exec lifecycle-pod -n pod-lifecycle -- cat /usr/share/nginx/html/welcome.txt",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl exec lifecycle-pod -n pod-lifecycle -- cat /usr/share/nginx/html/welcome.txt | grep -q Welcome",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: lifecycle-pod\n  namespace: pod-lifecycle\nspec:\n  terminationGracePeriodSeconds: 30\n  containers:\n  - name: nginx\n    image: nginx\n    lifecycle:\n      postStart:\n        exec:\n          command: ['sh', '-c', 'echo \"Welcome to the pod!\" > /usr/share/nginx/html/welcome.txt']\n      preStop:\n        exec:\n          command: ['sh', '-c', 'sleep 10']"
+        }
+      ]
+    },
+    {
+      "order": 18,
+      "id": "511eb4c2-a001-4de9-b125-fde0612b650c",
+      "title": "Custom Resource Definition",
+      "domain": "applicationDesignAndBuild",
+      "primaryNamespace": "crd-demo",
+      "stem": "In namespace 'crd-demo', create a CRD for resource 'Application' in group '{PREFIX}.training.ckad.io' version v1 with required fields spec.image (string) and spec.replicas (integer, minimum 1). Short name should be 'app'. Then create an Application resource 'my-app' in crd-demo with image nginx:1.19.0 and replicas 3.",
+      "hint": "The CRD metadata name must be `applications.training.ckad.io`.",
+      "verificationScript": "kubectl get crd applications.training.ckad.io; kubectl get application -n crd-demo",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get crd applications.{PREFIX}.training.ckad.io",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        },
+        {
+          "kind": "scriptExit",
+          "command": "kubectl get applications.{PREFIX}.training.ckad.io my-app -n crd-demo",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: applications.training.ckad.io\nspec:\n  group: training.ckad.io\n  versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n      openAPIV3Schema:\n        type: object\n        properties:\n          spec:\n            type: object\n            required: [\"image\", \"replicas\"]\n            properties:\n              image:\n                type: string\n              replicas:\n                type: integer\n                minimum: 1\n  scope: Namespaced\n  names:\n    plural: applications\n    singular: application\n    kind: Application\n    shortNames:\n    - app"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: training.ckad.io/v1\nkind: Application\nmetadata:\n  name: my-app\n  namespace: crd-demo\nspec:\n  image: nginx:1.19.0\n  replicas: 3"
+        }
+      ]
+    },
+    {
+      "order": 19,
+      "id": "ffe40c4f-f759-4bbf-be6a-ff6cdb2389d8",
+      "title": "Custom column output",
+      "domain": "observabilityAndMaintenance",
+      "primaryNamespace": "custom-columns-demo",
+      "stem": "Use kubectl custom columns to list all pods across all namespaces showing POD name, NAMESPACE, and primary container IMAGE. Save the output to /tmp/pod-images.txt. Then create a second output at /tmp/all-container-images.txt showing all container images for multi-container pods.",
+      "hint": "Use `-o custom-columns` for the first output and `jsonpath` for the second.",
+      "verificationScript": "cat /tmp/pod-images.txt; cat /tmp/all-container-images.txt",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "test -f /tmp/pod-images.txt",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl get pods -A -o custom-columns=\"POD:.metadata.name,NAMESPACE:.metadata.namespace,IMAGE:.spec.containers[0].image\" > /tmp/pod-images.txt\nkubectl get pods -A -o jsonpath=\"{range .items[*]}{.metadata.name},{.metadata.namespace},{range .spec.containers[*]}{.image}{','}{end}{'\\n'}{end}\" > /tmp/all-container-images.txt"
+        }
+      ]
+    },
+    {
+      "order": 20,
+      "id": "d2390391-9f12-4caf-9549-c674e5a43dbe",
+      "title": "Pod configuration with ConfigMap and Secret",
+      "domain": "configEnvSecurity",
+      "primaryNamespace": "pod-configuration",
+      "stem": "In namespace 'pod-configuration', create ConfigMap 'app-config' with DB_HOST=db.example.com, DB_PORT=5432. Create Secret 'app-secret' with API_KEY=my-api-key, API_SECRET=my-api-secret. Create a Pod 'config-pod' using nginx with direct env vars (APP_ENV=production, DEBUG=false), env vars from ConfigMap (DB_HOST, DB_PORT), env vars from Secret (API_KEY, API_SECRET), and mount the ConfigMap as a volume at /etc/app-config.",
+      "hint": "Combine direct `env`, `configMapKeyRef`, `secretKeyRef`, and volume mount approaches.",
+      "verificationScript": "kubectl exec config-pod -n pod-configuration -- env | grep -E 'APP_ENV|DB_|API_'",
+      "docsURL": null,
+      "checks": [
+        {
+          "kind": "scriptExit",
+          "command": "kubectl exec config-pod -n pod-configuration -- env | grep -q APP_ENV=production",
+          "expectExitCode": 0,
+          "timeoutSeconds": 60
+        }
+      ],
+      "solutionBlocks": [
+        {
+          "type": "code",
+          "language": "bash",
+          "value": "kubectl create namespace pod-configuration\nkubectl create configmap app-config -n pod-configuration --from-literal=DB_HOST=db.example.com --from-literal=DB_PORT=5432\nkubectl create secret generic app-secret -n pod-configuration --from-literal=API_KEY=my-api-key --from-literal=API_SECRET=my-api-secret"
+        },
+        {
+          "type": "code",
+          "language": "yaml",
+          "value": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: config-pod\n  namespace: pod-configuration\nspec:\n  containers:\n  - name: nginx\n    image: nginx\n    env:\n    - name: APP_ENV\n      value: production\n    - name: DEBUG\n      value: \"false\"\n    - name: DB_HOST\n      valueFrom:\n        configMapKeyRef:\n          name: app-config\n          key: DB_HOST\n    - name: DB_PORT\n      valueFrom:\n        configMapKeyRef:\n          name: app-config\n          key: DB_PORT\n    - name: API_KEY\n      valueFrom:\n        secretKeyRef:\n          name: app-secret\n          key: API_KEY\n    - name: API_SECRET\n      valueFrom:\n        secretKeyRef:\n          name: app-secret\n          key: API_SECRET\n    volumeMounts:\n    - name: config-volume\n      mountPath: /etc/app-config\n      readOnly: true\n  volumes:\n  - name: config-volume\n    configMap:\n      name: app-config"
+        }
+      ]
+    }
+  ]
+}

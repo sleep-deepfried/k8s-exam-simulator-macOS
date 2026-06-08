@@ -1,0 +1,17 @@
+# Large VM binaries — rebuilt / acquired on first run, never committed
+*.raw
+*.img
+*.qcow2
+vmlinuz
+initrd.img
+
+# Build output
+scripts/.golden-build/
+scripts/__pycache__/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# macOS
+.DS_Store

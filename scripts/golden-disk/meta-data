@@ -1,0 +1,5 @@
+instance-id: k8s-exam-1
+local-hostname: ubuntu
+# Read NoCloud from the seed disk in init-local (before network). Default "net"
+# mode + iso9660-on-virtio-blk often fails to mount /dev/vdb on aarch64 QEMU.
+dsmode: local
