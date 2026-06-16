@@ -7,6 +7,7 @@
 #   k3s-base-<ver>.raw.gz.sha256
 #   seed.img                 cloud-init NoCloud seed (tiny — bundled in the app, installs
 #                            k3s + the vsock agent on first boot)
+#   build.log                full transcript of the run
 #
 # The app downloads the base, verifies sha256, decompresses to writable-disk.raw in
 # Application Support, attaches the bundled seed.img read-only, and EFI-boots. cloud-init
@@ -32,50 +33,84 @@ DISK_GIB="${DISK_GIB:-8}"
 BASE_NAME="k3s-base-${IMAGE_VERSION}"
 
 mkdir -p "${WORKDIR}"
+LOGFILE="${WORKDIR}/build.log"
+# Mirror everything to build.log while still printing live.
+exec > >(tee -a "${LOGFILE}") 2>&1
 
 # ---------------------------------------------------------------------------
-# Base disk: download → raw → resize → repair GPT
+# Logging helpers
+# ---------------------------------------------------------------------------
+ts() { date '+%H:%M:%S'; }
+log()  { printf '\n==> [%s] %s\n' "$(ts)" "$*"; }
+info() { printf '    [%s] %s\n' "$(ts)" "$*"; }
+warn() { printf '    [%s] WARNING: %s\n' "$(ts)" "$*"; }
+die()  { printf '\n!!! [%s] ERROR: %s\n' "$(ts)" "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+fsize() { [[ -f "$1" ]] && du -h "$1" | cut -f1 || echo "?"; }
+
+banner() {
+  log "k8s-exam image build — $1"
+  info "version    : ${IMAGE_VERSION}"
+  info "workdir    : ${WORKDIR}"
+  info "disk size  : ${DISK_GIB} GiB"
+  info "base url    : ${UBUNTU_CLOUD_URL}"
+  if have docker; then info "container  : docker ($(docker --version 2>/dev/null | head -1))"
+  else warn "no 'docker' CLI — seed/GPT steps that need a container will fail (Rancher Desktop: use the dockerd engine)"; fi
+  info "log        : ${LOGFILE}"
+}
+
+# ---------------------------------------------------------------------------
+# Base disk: download → raw → resize → repair GPT → gzip
 # ---------------------------------------------------------------------------
 prepare_base() {
   local base="${WORKDIR}/ubuntu-cloud-base.img"
   local raw="${WORKDIR}/${BASE_NAME}.raw"
+  have qemu-img || die "qemu-img required (brew install qemu)"
 
-  command -v qemu-img >/dev/null || { echo "qemu-img required (brew install qemu)"; exit 1; }
-
-  if [[ ! -f "${base}" ]]; then
-    echo "Downloading ${UBUNTU_CLOUD_URL} ..."
-    curl -fSL -o "${base}" "${UBUNTU_CLOUD_URL}"
-  fi
-  echo "Converting qcow2 → raw ..."
-  qemu-img convert -f qcow2 -O raw "${base}" "${raw}"
-  qemu-img resize -f raw "${raw}" "${DISK_GIB}G"
-
-  # resize leaves the GPT backup header at the old LBA; relocate it to the end.
-  echo "Relocating GPT backup to end of disk ..."
-  if command -v sgdisk >/dev/null 2>&1; then
-    sgdisk -e "${raw}"
-  elif command -v docker >/dev/null 2>&1; then
-    docker run --rm -v "${raw}:/disk.raw:rw" ubuntu:24.04 bash -c \
-      'export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq gdisk && sgdisk -e /disk.raw'
+  if [[ -f "${base}" ]]; then
+    info "base cloud image already present ($(fsize "${base}")) — skipping download"
   else
-    echo "Warning: install gdisk (brew install gdisk) or Docker so sgdisk -e can run."
+    log "Downloading Ubuntu cloud image (this is the big one)…"
+    curl -fSL --progress-bar -o "${base}" "${UBUNTU_CLOUD_URL}" || die "download failed"
+    info "downloaded $(fsize "${base}")"
   fi
 
-  # gzip (not zstd): macOS decompresses gzip natively via /usr/bin/gunzip on first run.
-  echo "Compressing → ${BASE_NAME}.raw.gz ..."
-  gzip -6 -c "${raw}" > "${WORKDIR}/${BASE_NAME}.raw.gz"
+  log "Converting qcow2 → raw (with progress)…"
+  qemu-img convert -p -f qcow2 -O raw "${base}" "${raw}" || die "qemu-img convert failed"
+  info "raw size $(fsize "${raw}")"
+
+  log "Resizing raw image to ${DISK_GIB} GiB…"
+  qemu-img resize -f raw "${raw}" "${DISK_GIB}G" || die "qemu-img resize failed"
+
+  log "Relocating GPT backup header to end of disk…"
+  if have sgdisk; then
+    info "using host sgdisk"
+    sgdisk -e "${raw}"
+  elif have docker; then
+    info "using docker (pulls ubuntu:24.04 on first run, installs gdisk)…"
+    docker run --rm -v "${raw}:/disk.raw:rw" ubuntu:24.04 bash -c \
+      'export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq gdisk && sgdisk -e /disk.raw' \
+      || die "GPT repair (docker) failed"
+  else
+    warn "no sgdisk or docker — GPT backup not relocated (guest growpart usually still fixes it)"
+  fi
+
+  log "Compressing → ${BASE_NAME}.raw.gz (gzip; slow on multi-GB)…"
+  gzip -6 -c "${raw}" > "${WORKDIR}/${BASE_NAME}.raw.gz" || die "gzip failed"
   ( cd "${WORKDIR}" && shasum -a 256 "${BASE_NAME}.raw.gz" > "${BASE_NAME}.raw.gz.sha256" )
-  echo "Wrote ${WORKDIR}/${BASE_NAME}.raw.gz (+ .sha256)"
+  info "wrote ${BASE_NAME}.raw.gz ($(fsize "${WORKDIR}/${BASE_NAME}.raw.gz"))"
+  info "sha256: $(cut -d' ' -f1 "${WORKDIR}/${BASE_NAME}.raw.gz.sha256")"
 }
 
 # ---------------------------------------------------------------------------
 # cloud-init seed: embeds agent.py, the systemd unit, and bootstrap.sh
 # ---------------------------------------------------------------------------
 build_seed() {
-  [[ -f "${AGENT_DIR}/agent.py" ]] || { echo "missing ${AGENT_DIR}/agent.py"; exit 1; }
-  [[ -f "${AGENT_DIR}/k8s-exam-agent.service" ]] || { echo "missing service unit"; exit 1; }
-  [[ -f "${CLOUD_INIT_DIR}/bootstrap.sh" ]] || { echo "missing bootstrap.sh"; exit 1; }
+  [[ -f "${AGENT_DIR}/agent.py" ]] || die "missing ${AGENT_DIR}/agent.py"
+  [[ -f "${AGENT_DIR}/k8s-exam-agent.service" ]] || die "missing service unit"
+  [[ -f "${CLOUD_INIT_DIR}/bootstrap.sh" ]] || die "missing bootstrap.sh"
 
+  log "Assembling cloud-init user-data (agent + service + bootstrap)…"
   local out="${WORKDIR}/user-data"
   {
     cat <<'YAML'
@@ -105,37 +140,49 @@ runcmd:
   - [ bash, /usr/local/sbin/k8s-exam-bootstrap.sh ]
 YAML
   } > "${out}"
-
   cp -f "${CLOUD_INIT_DIR}/meta-data" "${WORKDIR}/meta-data"
+  info "user-data $(fsize "${out}")"
 
-  # vfat (not iso9660): virtio-blk + cloud-init NoCloud is most reliable on vfat.
-  if command -v cloud-localds >/dev/null 2>&1; then
-    command -v mkfs.vfat >/dev/null && command -v mcopy >/dev/null || {
-      echo "cloud-localds --filesystem vfat needs dosfstools + mtools (brew install dosfstools mtools)"; exit 1; }
+  log "Building seed.img (vfat NoCloud)…"
+  if have cloud-localds; then
+    have mkfs.vfat && have mcopy || die "cloud-localds --filesystem vfat needs dosfstools + mtools (brew install dosfstools mtools)"
+    info "using host cloud-localds"
     ( cd "${WORKDIR}" && cloud-localds --filesystem vfat seed.img user-data meta-data )
-  elif command -v docker >/dev/null 2>&1; then
+  elif have docker; then
+    info "using docker (pulls ubuntu:24.04 on first run, installs cloud-image-utils)…"
     docker run --rm -v "${WORKDIR}:/work" -w /work ubuntu:24.04 bash -c \
-      'apt-get update -qq && apt-get install -y -qq cloud-image-utils dosfstools mtools && cloud-localds --filesystem vfat seed.img user-data meta-data'
+      'apt-get update -qq && apt-get install -y -qq cloud-image-utils dosfstools mtools && cloud-localds --filesystem vfat seed.img user-data meta-data' \
+      || die "seed build (docker) failed"
   else
-    echo "Need cloud-localds or Docker to build seed.img"; exit 1
+    die "need cloud-localds or docker to build seed.img"
   fi
-  echo "Wrote ${WORKDIR}/seed.img"
+  info "wrote seed.img ($(fsize "${WORKDIR}/seed.img"))"
 }
 
 install_seed() {
-  [[ -f "${WORKDIR}/seed.img" ]] || { echo "seed.img not built — run --seed-only first"; exit 1; }
+  [[ -f "${WORKDIR}/seed.img" ]] || die "seed.img not built — run --seed-only first"
   local dest="${REPO_ROOT}/k8s-exam-simulator/Resources/seed.img"
   cp -f "${WORKDIR}/seed.img" "${dest}"
-  echo "Installed seed.img → ${dest} (bundled in app)"
+  log "Installed seed.img → ${dest} (bundled in app)"
 }
 
 usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//'; }
 
-case "${1:-}" in
-  --base-only)    prepare_base ;;
-  --seed-only)    build_seed ;;
-  --install-seed) build_seed; install_seed ;;
-  --all|"")       build_seed; prepare_base ;;
-  -h|--help)      usage ;;
-  *) echo "Unknown option: $1"; usage; exit 1 ;;
-esac
+main() {
+  local action="${1:-}"
+  case "${action}" in
+    -h|--help) usage; exit 0 ;;
+  esac
+  banner "${action:-"--all"}"
+  SECONDS=0
+  case "${action}" in
+    --base-only)    prepare_base ;;
+    --seed-only)    build_seed ;;
+    --install-seed) build_seed; install_seed ;;
+    --all|"")       build_seed; prepare_base ;;
+    *) die "unknown option: ${action} (try --help)" ;;
+  esac
+  log "Done in ${SECONDS}s. Artifacts in ${WORKDIR}"
+}
+
+main "$@"
