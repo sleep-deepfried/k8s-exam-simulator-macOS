@@ -21,8 +21,9 @@ via Apple's [Virtualization.framework](https://developer.apple.com/documentation
 - **Deterministic grading over vsock.** A small Python agent in the guest listens on vsock
   (port 5252); the app sends a command and reads back `{exitCode, stdout, stderr}`. No fragile
   serial-console scraping.
-- **Lean, terminal-first UI.** A native serial terminal (`hvc0`) plus a `WKWebView` pinned to
-  `kubernetes.io/docs`. No in-guest desktop.
+- **In-guest XFCE desktop + terminal.** The guest runs an XFCE desktop (autologin) shown via the
+  virtio-GPU framebuffer, with a serial terminal (`hvc0`) below for `kubectl`. If the host rejects
+  the GPU/USB stack, it falls back to a native `WKWebView` docs browser.
 
 ## Requirements
 

@@ -133,7 +133,7 @@ struct KubernetesPlaygroundView: View {
     private var labGuestDisplayPane: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Kubernetes docs")
+                Text(labManager.hasVirtioFramebuffer ? "Guest desktop (XFCE)" : "Kubernetes docs")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -141,8 +141,20 @@ struct KubernetesPlaygroundView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             Divider()
-            DocsBrowserView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if labManager.phase == .running, labManager.hasVirtioFramebuffer {
+                    VirtualMachineDisplayView(virtualMachine: labManager.virtualMachine)
+                } else if labManager.phase == .running {
+                    DocsBrowserView()
+                } else {
+                    ContentUnavailableView(
+                        "VM not running",
+                        systemImage: "display",
+                        description: Text("Press Start in the sidebar.")
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minHeight: 200)
     }

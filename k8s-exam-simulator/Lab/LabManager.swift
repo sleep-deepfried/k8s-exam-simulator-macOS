@@ -36,8 +36,9 @@ final class LabManager {
     var imageStatus: String?
     /// True while the grading runner is using the vsock channel (mirrors old serial flag name).
     var isSerialGradingBusy = false
-    /// Always false now — the lean build has no in-guest framebuffer. Kept for UI compatibility.
-    let hasVirtioFramebuffer = false
+    /// True when the VM started with the virtio-GPU framebuffer (XFCE desktop). False if it
+    /// fell back to serial-only because the host rejected the GPU/USB stack.
+    private(set) var hasVirtioFramebuffer = false
 
     private(set) var resources: VMResources
     private var imageStore: ImageStore
@@ -99,57 +100,70 @@ final class LabManager {
             return
         }
 
-        let toGuest = Pipe()
-        let fromGuest = Pipe()
-        toGuestPipe = toGuest
-        fromGuestPipe = fromGuest
+        // Try with the XFCE framebuffer first; if the host rejects the GPU/USB stack, fall
+        // back to serial-only so the cluster + grading still work.
+        var lastStartError: Error?
+        for interactiveDisplay in [true, false] {
+            let toGuest = Pipe()
+            let fromGuest = Pipe()
+            toGuestPipe = toGuest
+            fromGuestPipe = fromGuest
 
-        let attachment = VZFileHandleSerialPortAttachment(
-            fileHandleForReading: toGuest.fileHandleForReading,
-            fileHandleForWriting: fromGuest.fileHandleForWriting
-        )
-        let serialConfig = VZVirtioConsoleDeviceSerialPortConfiguration()
-        serialConfig.attachment = attachment
+            let attachment = VZFileHandleSerialPortAttachment(
+                fileHandleForReading: toGuest.fileHandleForReading,
+                fileHandleForWriting: fromGuest.fileHandleForWriting
+            )
+            let serialConfig = VZVirtioConsoleDeviceSerialPortConfiguration()
+            serialConfig.attachment = attachment
 
-        let vzConfig: VZVirtualMachineConfiguration
-        do {
-            vzConfig = try VMConfiguration.make(resources: resources, serialPort: serialConfig)
-        } catch let error as LabError {
-            teardownPipes()
-            fail(error)
-            return
-        } catch {
-            teardownPipes()
-            fail(.configurationValidationFailed(error.localizedDescription))
-            return
+            let vzConfig: VZVirtualMachineConfiguration
+            do {
+                vzConfig = try VMConfiguration.make(
+                    resources: resources,
+                    serialPort: serialConfig,
+                    interactiveDisplay: interactiveDisplay
+                )
+            } catch {
+                lastStartError = error
+                teardownPipes()
+                continue
+            }
+
+            let vm = VZVirtualMachine(configuration: vzConfig)
+            virtualMachine = vm
+
+            let readHandle = fromGuest.fileHandleForReading
+            guestOutputHandle = readHandle
+            readHandle.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard !data.isEmpty else { return }
+                let chunk = String(decoding: data, as: UTF8.self)
+                Task { @MainActor in self?.appendConsole(chunk) }
+            }
+
+            do {
+                try await vm.start()
+                phase = .running
+                hasVirtioFramebuffer = interactiveDisplay
+                lastErrorDescription = nil
+                if !interactiveDisplay {
+                    appendConsole("[k8s-exam] Started in serial-only mode (host rejected the virtio GPU/USB stack).\n")
+                }
+                return
+            } catch {
+                lastStartError = error
+                teardownSerialRead()
+                teardownPipes()
+                virtualMachine = nil
+            }
         }
 
-        let vm = VZVirtualMachine(configuration: vzConfig)
-        virtualMachine = vm
-
-        let readHandle = fromGuest.fileHandleForReading
-        guestOutputHandle = readHandle
-        readHandle.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            let chunk = String(decoding: data, as: UTF8.self)
-            Task { @MainActor in self?.appendConsole(chunk) }
-        }
-
-        do {
-            try await vm.start()
-            phase = .running
-            lastErrorDescription = nil
-        } catch {
-            teardownSerialRead()
-            teardownPipes()
-            virtualMachine = nil
-            fail(.virtualMachineOperationFailed(
-                "VM failed to start: \(error.localizedDescription)\n\n"
-                + "EFI boot expects an EFI-bootable guest image. Rebuild with scripts/build-k3s-image.sh "
-                + "or delete writable-disk.raw under Application Support and retry."
-            ))
-        }
+        fail(.virtualMachineOperationFailed(
+            "VM failed to start: \(lastStartError?.localizedDescription ?? "unknown error")\n\n"
+            + "Tried interactive display then serial-only. EFI boot expects an EFI-bootable guest "
+            + "image — rebuild with scripts/build-k3s-image.sh, or delete writable-disk.raw under "
+            + "Application Support and retry."
+        ))
     }
 
     func stop() async {

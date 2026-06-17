@@ -383,7 +383,7 @@ private struct CKADRunningView: View {
     private var labGuestDisplayPane: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Kubernetes docs")
+                Text(labManager.hasVirtioFramebuffer ? "Guest desktop (XFCE)" : "Kubernetes docs")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -391,8 +391,21 @@ private struct CKADRunningView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             Divider()
-            DocsBrowserView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                if labManager.phase == .running, labManager.hasVirtioFramebuffer {
+                    VirtualMachineDisplayView(virtualMachine: labManager.virtualMachine)
+                } else if labManager.phase == .running {
+                    // Serial-only fallback: still give them the docs in a native browser.
+                    DocsBrowserView()
+                } else {
+                    ContentUnavailableView(
+                        "Cluster not running",
+                        systemImage: "display",
+                        description: Text("Start the cluster to show the desktop.")
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minHeight: 200)
     }

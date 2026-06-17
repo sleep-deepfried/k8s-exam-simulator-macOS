@@ -23,6 +23,50 @@ source <(kubectl completion bash 2>/dev/null) || true
 complete -o default -F __start_kubectl k 2>/dev/null || true
 EOF
 
+# --- in-guest XFCE desktop (shown via the virtio-GPU framebuffer) ---
+# NOTE: this is a large first-boot install (X + XFCE + browser, several hundred MB)
+# and needs internet. It re-introduces desktop weight the lean build had dropped.
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y || true
+# epiphany-browser is a real .deb (no snap) — far more reliable in a VM than snap Firefox.
+apt-get install -y --no-install-recommends \
+  xfce4 xfce4-terminal xfce4-goodies \
+  lightdm lightdm-gtk-greeter \
+  dbus-x11 epiphany-browser || true
+
+# LightDM: autologin ubuntu straight into an XFCE session.
+groupadd -f autologin
+groupadd -f nopasswdlogin
+usermod -aG autologin,nopasswdlogin ubuntu || true
+mkdir -p /etc/lightdm/lightdm.conf.d
+cat >/etc/lightdm/lightdm.conf.d/50-k8s-exam.conf <<'EOF'
+[Seat:*]
+autologin-user=ubuntu
+autologin-user-timeout=0
+autologin-session=xfce
+user-session=xfce
+EOF
+systemctl enable lightdm.service || true
+systemctl set-default graphical.target || true
+
+# Autostart a docs browser + terminal inside the XFCE session.
+mkdir -p /home/ubuntu/.config/autostart
+cat >/home/ubuntu/.config/autostart/k8s-exam-docs.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Kubernetes docs
+Exec=epiphany-browser https://kubernetes.io/docs/
+X-GNOME-Autostart-enabled=true
+EOF
+cat >/home/ubuntu/.config/autostart/k8s-exam-terminal.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Exec=xfce4-terminal
+X-GNOME-Autostart-enabled=true
+EOF
+chown -R ubuntu:ubuntu /home/ubuntu/.config
+
 # --- serial console: autologin shell on hvc0 (the VZ virtio console) ---
 # The in-app Terminal talks to /dev/hvc0; give it a passwordless ubuntu shell.
 mkdir -p /etc/systemd/system/serial-getty@hvc0.service.d

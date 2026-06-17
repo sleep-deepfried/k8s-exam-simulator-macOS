@@ -17,11 +17,19 @@ nonisolated enum VMConfiguration {
     static let agentVsockPort: UInt32 = 5252
 
     static let cpuCount = 2
-    static let memoryBytes: UInt64 = 4 * 1024 * 1024 * 1024  // 4 GiB (lean: no desktop)
+    static let memoryBytes: UInt64 = 6 * 1024 * 1024 * 1024  // 6 GiB (XFCE + browser + k3s)
 
+    // virtio-GPU scanout size for the in-guest XFCE desktop.
+    static let scanoutWidth = 1440
+    static let scanoutHeight = 900
+
+    /// - Parameter interactiveDisplay: when true, adds a virtio GPU + USB keyboard/pointer so
+    ///   `VZVirtualMachineView` can show the in-guest XFCE desktop. When false, serial-only
+    ///   (fallback for hosts that reject the GPU/USB stack).
     static func make(
         resources: VMResources,
-        serialPort: VZVirtioConsoleDeviceSerialPortConfiguration
+        serialPort: VZVirtioConsoleDeviceSerialPortConfiguration,
+        interactiveDisplay: Bool = true
     ) throws -> VZVirtualMachineConfiguration {
         let config = VZVirtualMachineConfiguration()
 
@@ -63,6 +71,19 @@ nonisolated enum VMConfiguration {
         // Entropy + memory balloon are cheap and help the guest behave.
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+
+        // In-guest XFCE desktop: virtio GPU framebuffer + USB keyboard/pointer.
+        if interactiveDisplay {
+            let scanout = VZVirtioGraphicsScanoutConfiguration(
+                widthInPixels: scanoutWidth, heightInPixels: scanoutHeight
+            )
+            let graphics = VZVirtioGraphicsDeviceConfiguration()
+            graphics.scanouts = [scanout]
+            config.graphicsDevices = [graphics]
+            config.usbControllers = [VZXHCIControllerConfiguration()]
+            config.keyboards = [VZUSBKeyboardConfiguration()]
+            config.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        }
 
         do {
             try config.validate()

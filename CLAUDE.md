@@ -22,19 +22,19 @@ macOS GUI that runs a single lean Linux VM via Apple's **Virtualization.framewor
 
 ### VM lifecycle — `LabManager` (`Lab/LabManager.swift`)
 
-Single `@MainActor @Observable` manager (the old separate Bundle `VMManager` is gone). `Phase` state machine: `idle → starting → running → pausing/paused/resuming/stopping → failed`. `start()` acquires the image (`ImageStore.ensureDiskReady`, surfacing `imageStatus`), clears xattrs, builds the config via `VMConfiguration.make`, wires serial pipes (`hvc0`), and EFI-boots. Exposes `runCommand(_:timeoutSeconds:)` (vsock grading), `resetCluster()` (drop writable disk + NVRAM → re-acquire), `sendKeyEvent`/`sendSerialLine` (serial), `breakLab()` (`systemctl stop k3s`). `hasVirtioFramebuffer` is always `false` (lean, terminal-only) — kept only for API compatibility.
+Single `@MainActor @Observable` manager (the old separate Bundle `VMManager` is gone). `Phase` state machine: `idle → starting → running → pausing/paused/resuming/stopping → failed`. `start()` acquires the image (`ImageStore.ensureDiskReady`, surfacing `imageStatus`), clears xattrs, builds the config via `VMConfiguration.make`, wires serial pipes (`hvc0`), and EFI-boots. Exposes `runCommand(_:timeoutSeconds:)` (vsock grading), `resetCluster()` (drop writable disk + NVRAM → re-acquire), `sendKeyEvent`/`sendSerialLine` (serial), `breakLab()` (`systemctl stop k3s`). `start()` tries the virtio-GPU display config first and falls back to serial-only; `hasVirtioFramebuffer` reflects which one succeeded.
 
 ### Configuration — `VM/VMConfiguration.swift`
 
-Builds the `VZVirtualMachineConfiguration`: EFI boot loader + variable store, 2 vCPU / 4 GiB, writable virtio-blk disk, optional read-only cloud-init seed, NAT network, one virtio console serial port, **one virtio socket device** (vsock, port `agentVsockPort = 5252`), entropy + memory balloon. **No** GPU, USB, or virtiofs.
+Builds the `VZVirtualMachineConfiguration`: EFI boot loader + variable store, 2 vCPU / 6 GiB, writable virtio-blk disk, optional read-only cloud-init seed, NAT network, one virtio console serial port, **one virtio socket device** (vsock, port `agentVsockPort = 5252`), entropy + memory balloon, and — when `interactiveDisplay` (default true) — a **virtio-GPU + USB keyboard/pointer** for the in-guest XFCE desktop. **No** virtiofs.
 
 ### Serial I/O & terminal
 
 Serial pipes connect to the guest `console=hvc0`; guest output streams via `readabilityHandler` into `consoleOutput` (capped 400 k chars). `UI/SerialTerminalView` (NSViewRepresentable over NSTextView) renders it and forwards keystrokes. The guest image enables an **autologin getty on `hvc0`** so the terminal lands at a shell.
 
-### Lean experience (no in-guest desktop)
+### In-guest XFCE desktop + serial terminal
 
-`UI/DocsBrowserView` is a `WKWebView` pinned to `kubernetes.io/docs` — the lean substitute for the old in-guest XFCE + Firefox. The Playground and CKAD running views show **DocsBrowserView + SerialTerminalView**. There is no framebuffer, LightDM, autostart, or virtiofs anymore.
+The guest image installs **XFCE + LightDM + epiphany-browser** and autologins into an XFCE session. The Playground and CKAD running views show the **virtio-GPU framebuffer** via `UI/VirtualMachineDisplayView` (a `VZVirtualMachineView`) when `LabManager.hasVirtioFramebuffer` is true, and fall back to `UI/DocsBrowserView` (a `WKWebView` to kubernetes.io/docs) if the host rejected the GPU/USB stack. `UI/SerialTerminalView` (hvc0) sits below for kubectl. `LabManager.start()` tries the display config first, then serial-only.
 
 ### CKAD exam & grading
 
@@ -43,8 +43,8 @@ Domain (`CKAD/`) is VM-independent: papers **A** (Swift bank `CKADQuestionBank`)
 ### Image pipeline (`scripts/`)
 
 `build-k3s-image.sh` produces:
-- `k3s-base-<ver>.raw.gz` (+ `.sha256`): Ubuntu arm64 cloud base → raw → resized (8 GiB) → GPT repaired → **gzip** (so the app decompresses natively). The download asset.
-- `seed.img`: cloud-init NoCloud seed embedding **`guest-agent/agent.py`** (the vsock agent), its systemd unit, and **`scripts/cloud-init/bootstrap.sh`** (first-boot: install **k3s** single-node `--write-kubeconfig-mode 644 --disable traefik`, exam-user kubectl env, `hvc0` autologin, enable the agent, self-check log). `--install-seed` copies `seed.img` into `Resources/` to bundle it.
+- `k3s-base-<ver>.raw.gz` (+ `.sha256`): Ubuntu arm64 cloud base → raw → resized (16 GiB) → GPT repaired → **gzip** (so the app decompresses natively). The download asset.
+- `seed.img`: cloud-init NoCloud seed embedding **`guest-agent/agent.py`** (the vsock agent), its systemd unit, and **`scripts/cloud-init/bootstrap.sh`** (first-boot: install **k3s** single-node `--write-kubeconfig-mode 644 --disable traefik`, the **XFCE + LightDM + epiphany-browser** desktop with autologin, exam-user kubectl env, `hvc0` autologin, enable the agent, self-check log — a large first-boot install that needs internet). `--install-seed` copies `seed.img` into `Resources/` to bundle it.
 
 `guest-agent/agent.py` is pure-stdlib Python (`AF_VSOCK`); it runs commands via `runuser -l ubuntu -c` so KUBECONFIG/PATH match the exam shell. CI: `.github/workflows/ci.yml` (xcodebuild test on macOS) and `build-image.yml` (build the image, publish a Release on an `image-*` tag).
 
@@ -59,7 +59,8 @@ Domain (`CKAD/`) is VM-independent: papers **A** (Swift bank `CKADQuestionBank`)
 | `ImageStore` / `ImageManifest` | `Cluster/` | First-run download/verify/gunzip/copy + reset |
 | `CKADGradingRunner` | `CKAD/CKADGradingRunner.swift` | Runs `checks[]` over vsock |
 | `SerialTerminalView` | `UI/SerialTerminalView.swift` | NSTextView serial console |
-| `DocsBrowserView` | `UI/DocsBrowserView.swift` | WKWebView → kubernetes.io/docs |
+| `VirtualMachineDisplayView` | `UI/VirtualMachineDisplayView.swift` | VZVirtualMachineView → XFCE framebuffer |
+| `DocsBrowserView` | `UI/DocsBrowserView.swift` | WKWebView → kubernetes.io/docs (serial-only fallback) |
 | `LabError` | `Virtualization/LabError.swift` | App error enum |
 
 ## Entitlements & Sandbox

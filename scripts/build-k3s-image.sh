@@ -29,7 +29,7 @@ WORKDIR="${WORKDIR:-${SCRIPT_DIR}/.k3s-build}"
 
 IMAGE_VERSION="${IMAGE_VERSION:-v1}"
 UBUNTU_CLOUD_URL="${UBUNTU_CLOUD_URL:-https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-arm64.img}"
-DISK_GIB="${DISK_GIB:-8}"
+DISK_GIB="${DISK_GIB:-16}"   # room for XFCE + browser + k3s container images
 BASE_NAME="k3s-base-${IMAGE_VERSION}"
 
 mkdir -p "${WORKDIR}"
