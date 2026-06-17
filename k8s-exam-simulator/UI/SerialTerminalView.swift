@@ -56,9 +56,14 @@ struct SerialTerminalView: NSViewRepresentable {
         let full = consoleOutput
         let fullUTF16 = full.utf16.count
 
+        // Mutating the NSTextView synchronously here runs inside SwiftUI's layout pass and
+        // triggers "NSHostingView is being laid out reentrantly" (which skips the pass and
+        // can leave sibling views like the docs WKWebView blank). Defer AppKit mutations to
+        // the next runloop tick; coordinator counters update synchronously so deferred
+        // appends stay contiguous and ordered (main queue is FIFO).
         if fullUTF16 < context.coordinator.renderedUTF16Count {
             context.coordinator.renderedUTF16Count = 0
-            textView.string = ""
+            DispatchQueue.main.async { textView.string = "" }
         }
 
         if fullUTF16 > context.coordinator.renderedUTF16Count {
@@ -69,8 +74,10 @@ struct SerialTerminalView: NSViewRepresentable {
                 .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
                 .foregroundColor: NSColor.white
             ]
-            textView.textStorage?.append(NSAttributedString(string: suffix, attributes: attrs))
-            textView.scrollToEndOfDocument(nil)
+            DispatchQueue.main.async {
+                textView.textStorage?.append(NSAttributedString(string: suffix, attributes: attrs))
+                textView.scrollToEndOfDocument(nil)
+            }
         }
     }
 }
