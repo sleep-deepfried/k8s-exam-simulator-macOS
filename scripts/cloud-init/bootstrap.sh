@@ -67,6 +67,10 @@ X-GNOME-Autostart-enabled=true
 EOF
 chown -R ubuntu:ubuntu /home/ubuntu/.config
 
+# Bring the desktop up now (set-default only affects the next boot) so XFCE appears
+# on the framebuffer without requiring a manual reboot after first-boot provisioning.
+systemctl start lightdm.service || true
+
 # --- serial console: autologin shell on hvc0 (the VZ virtio console) ---
 # The in-app Terminal talks to /dev/hvc0; give it a passwordless ubuntu shell.
 mkdir -p /etc/systemd/system/serial-getty@hvc0.service.d
